@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="RomSenderTheme" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/rominbox_bg</item>
+        <item name="android:colorAccent">@color/rominbox_accent</item>
+    </style>
+</resources>

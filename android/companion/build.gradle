@@ -1,0 +1,35 @@
+// Companion phone app: sends the player's own ROM to the watch over Wi-Fi or Bluetooth.
+// applicationId MUST match the watch app's and both must be signed with the same key,
+// otherwise the Wear OS Data Layer will not deliver messages between them.
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.wearosports.smbjr.companion'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.wearosports.smbjr.wear'
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
+
+dependencies {
+    implementation 'com.google.android.gms:play-services-wearable:19.0.0'
+}

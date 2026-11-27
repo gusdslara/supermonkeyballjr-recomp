@@ -48,10 +48,10 @@ if(EMSCRIPTEN)
 	add_compile_definitions(_GNU_SOURCE DISABLE_THREADING)
 	# mGBA forces USE_PTHREADS on every UNIX target; patches/ turns that off for Emscripten.
 	set(MGBA_PATCH ${CMAKE_CURRENT_SOURCE_DIR}/patches/mgba-emscripten-no-pthreads.patch)
-	execute_process(COMMAND git apply --reverse --check ${MGBA_PATCH}
+	execute_process(COMMAND git apply --ignore-whitespace --reverse --check ${MGBA_PATCH}
 		WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/externals/mgba RESULT_VARIABLE MGBA_PATCHED OUTPUT_QUIET ERROR_QUIET)
 	if(NOT MGBA_PATCHED EQUAL 0)
-		execute_process(COMMAND git apply ${MGBA_PATCH}
+		execute_process(COMMAND git apply --ignore-whitespace ${MGBA_PATCH}
 			WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/externals/mgba RESULT_VARIABLE MGBA_APPLY)
 		if(NOT MGBA_APPLY EQUAL 0)
 			message(FATAL_ERROR "Could not apply ${MGBA_PATCH}")

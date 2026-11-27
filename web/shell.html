@@ -56,7 +56,43 @@
   #status { color: var(--muted); padding: 0 8px; font-size: 13px; }
   input[type=file] { display: none; }
   @media (max-width: 560px) { .label { display: none; } button, label.btn { padding: 0 12px; } }
-  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+  /* Welcome / ROM picker: shown until the player loads their own ROM (nothing is bundled). */
+  #welcome {
+    position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px;
+    background: radial-gradient(120% 90% at 50% 0%, #1b1a12 0%, #09090b 60%); overflow-y: auto;
+  }
+  #welcome[hidden] { display: none !important; }
+  .card {
+    width: 100%; max-width: 440px; padding: 28px 24px; border-radius: 20px; text-align: center;
+    background: rgba(24, 24, 27, 0.92); border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .logo { width: 72px; height: 72px; margin: 0 auto 16px; border-radius: 18px; display: block; }
+  .card h1 { margin: 0 0 6px; font-size: 24px; line-height: 1.2; letter-spacing: -0.01em; }
+  .card p { margin: 0; color: var(--muted); }
+  .drop {
+    margin: 20px 0 12px; padding: 20px 16px; border: 2px dashed rgba(255, 255, 255, 0.14); border-radius: 16px;
+    transition: border-color .15s, background .15s;
+  }
+  .drop.over { border-color: var(--accent); background: rgba(250, 199, 46, 0.06); }
+  .pick {
+    all: unset; box-sizing: border-box; cursor: pointer; width: 100%; min-height: 52px; padding: 0 20px;
+    display: inline-flex; align-items: center; justify-content: center; gap: 10px; border-radius: 14px;
+    background: var(--accent); color: var(--accent-fg); font-weight: 700; font-size: 16px;
+    transition: transform .1s, filter .15s;
+  }
+  .pick:hover { filter: brightness(1.06); }
+  .pick:active { transform: scale(.98); }
+  .pick:focus-visible { outline: 3px solid var(--fg); outline-offset: 3px; }
+  .pick[aria-disabled="true"] { opacity: .5; cursor: progress; }
+  .spin { width: 18px; height: 18px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent;
+    animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .drop small { display: block; margin-top: 10px; color: var(--muted); font-size: 13px; }
+  #wmsg { min-height: 1.4em; margin-top: 4px; font-weight: 600; font-size: 14px; }
+  #wmsg.err { color: #ff7a6b; }
+  #wmsg.ok { color: var(--ok); }
+  .fine { margin-top: 18px !important; padding-top: 14px; border-top: 1px solid rgba(255, 255, 255, 0.08); font-size: 12.5px; }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
 </head>
 <body>
@@ -77,8 +113,26 @@
   <button id="fsBtn" title="Tela cheia">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
   </button>
-  <span id="status" aria-live="polite">Carregando...</span>
+  <span id="status" aria-live="polite"></span>
 </div>
+<section id="welcome" aria-labelledby="wtitle">
+  <div class="card">
+    <img class="logo" src="icon-192.png" alt="" width="72" height="72">
+    <h1 id="wtitle">Super Recomp Ball Jr.</h1>
+    <p id="wsub"></p>
+    <div class="drop" id="wdrop">
+      <label class="pick" id="wpick" tabindex="0" role="button" aria-disabled="true">
+        <span class="spin" id="wspin" aria-hidden="true"></span>
+        <svg id="wicon" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        <span id="wpicklabel"></span>
+        <input type="file" id="wInput" accept=".gba,.agb,application/octet-stream">
+      </label>
+      <small id="wdropl"></small>
+    </div>
+    <div id="wmsg" role="status" aria-live="polite"></div>
+    <p class="fine" id="wfine"></p>
+  </div>
+</section>
 <canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
 
 <script>
@@ -87,11 +141,52 @@
   const DEBUG_SW = new URLSearchParams(location.search).get('sw') === '1';
   if (DEBUG_SW) window.requestAnimationFrame = (cb) => setTimeout(() => cb(performance.now()), 16);
 
+  // UI texts: Portuguese for pt-* browsers, English otherwise.
+  const PT = (navigator.language || 'en').toLowerCase().startsWith('pt');
+  const T = PT ? {
+    sub: 'Para jogar, escolha a ROM do seu cartucho de Super Monkey Ball Jr. (GBA, USA). Este site não inclui o jogo.',
+    pick: 'Escolher ROM (.gba)', loading: 'Carregando o jogo...', drop: 'ou arraste o arquivo .gba para cá',
+    fine: 'A ROM não é enviada para nenhum servidor: ela fica salva só neste navegador, junto com o seu progresso. Use apenas cópias dos seus próprios cartuchos.',
+    wait: 'Aguarde carregar...', zip: 'Descompacte o arquivo e escolha o .gba de dentro.',
+    big: 'Arquivo grande demais para uma ROM de GBA.', read: 'Não foi possível ler o arquivo.',
+    notGba: 'Esse arquivo não é uma ROM de GBA.', other: (t) => 'Essa ROM é de outro jogo (' + t + '). Escolha Super Monkey Ball Jr.',
+    save: 'Falha ao salvar a ROM neste navegador.', loaded: 'ROM carregada!', ready: 'Pronto',
+    choose: 'Escolha ou arraste o seu arquivo .gba', swap: 'Trocar ROM', load: 'Carregar ROM',
+    denied: 'Permissão de movimento negada', nosensor: 'Sensor indisponível', tilt: 'Incline para rolar',
+    touch: 'Controle por toque', calibrated: 'Calibrado', boot: 'Carregando...'
+  } : {
+    sub: 'To play, pick the ROM dumped from your Super Monkey Ball Jr. (GBA, USA) cartridge. This site does not include the game.',
+    pick: 'Choose ROM (.gba)', loading: 'Loading the game...', drop: 'or drop the .gba file here',
+    fine: 'The ROM is not uploaded anywhere: it stays in this browser only, next to your progress. Only use copies of cartridges you own.',
+    wait: 'Please wait for it to load...', zip: 'Extract the archive and pick the .gba inside.',
+    big: 'File too big for a GBA ROM.', read: 'Could not read the file.',
+    notGba: 'That file is not a GBA ROM.', other: (t) => 'That ROM is from another game (' + t + '). Pick Super Monkey Ball Jr.',
+    save: 'Could not save the ROM in this browser.', loaded: 'ROM loaded!', ready: 'Ready',
+    choose: 'Pick or drop your .gba file', swap: 'Change ROM', load: 'Load ROM',
+    denied: 'Motion permission denied', nosensor: 'Sensor unavailable', tilt: 'Tilt to roll',
+    touch: 'Touch control', calibrated: 'Calibrated', boot: 'Loading...'
+  };
+  if (!PT) document.documentElement.lang = 'en';
+
   // Saves + the user's ROM live in this browser only (IndexedDB), under SDL's pref path.
   const PREF = '/libsdl/wearosports/smbjr/';
-  const statusEl = document.getElementById('status');
+  const $ = (id) => document.getElementById(id);
+  const statusEl = $('status');
   const setStatus = (t) => { statusEl.textContent = t; };
   let started = false, gyroOn = false;
+  setStatus(T.boot);
+
+  // Welcome screen texts.
+  $('wsub').textContent = T.sub;
+  $('wpicklabel').textContent = T.loading;
+  $('wdropl').textContent = T.drop;
+  $('wfine').textContent = T.fine;
+  const wmsg = $('wmsg');
+  function say(t, kind) {
+    setStatus(t);
+    wmsg.textContent = t;
+    wmsg.className = kind || '';
+  }
 
   function persist() {
     try { FS.syncfs(false, (e) => { if (e) console.warn('syncfs', e); }); } catch (e) {}
@@ -101,13 +196,15 @@
   }
   function refreshRomUi() {
     const has = romPresent();
-    document.getElementById('romLabel').textContent = has ? 'Trocar ROM' : 'Carregar ROM';
-    document.getElementById('romBtn').classList.toggle('primary', !has);
-    setStatus(has ? 'Pronto' : 'Escolha ou arraste o seu arquivo .gba');
+    $('romLabel').textContent = has ? T.swap : T.load;
+    $('romBtn').classList.toggle('primary', !has);
+    setStatus(has ? T.ready : T.choose);
+    $('welcome').hidden = has;
+    if (has) $('canvas').focus();
   }
 
   var Module = {
-    canvas: document.getElementById('canvas'),
+    canvas: $('canvas'),
     preRun: [function () {
       // ?sw=1: software renderer (debug: lets the canvas be captured with toDataURL).
       if (DEBUG_SW) ENV.SDL_RENDER_DRIVER = 'software';
@@ -122,6 +219,10 @@
     }],
     onRuntimeInitialized: function () {
       started = true;
+      $('wpick').setAttribute('aria-disabled', 'false');
+      $('wspin').hidden = true;
+      $('wicon').hidden = false;
+      $('wpicklabel').textContent = T.pick;
       refreshRomUi();
       setInterval(persist, 4000);  // flush EEPROM saves
       setTimeout(fit, 0);
@@ -143,59 +244,68 @@
   // ROM import: validated header, stored privately, picked up by the game automatically.
   async function importRom(file) {
     if (!file) return;
-    if (!started) { setStatus('Aguarde carregar...'); return; }
-    if (/\.(zip|7z|rar)$/i.test(file.name)) { setStatus('Descompacte o arquivo e escolha o .gba'); return; }
-    if (file.size > (32 << 20)) { setStatus('Arquivo grande demais para uma ROM de GBA'); return; }
+    if (!started) { say(T.wait); return; }
+    if (/\.(zip|7z|rar)$/i.test(file.name)) { say(T.zip, 'err'); return; }
+    if (file.size > (32 << 20)) { say(T.big, 'err'); return; }
     let buf;
-    try { buf = new Uint8Array(await file.arrayBuffer()); } catch (e) { setStatus('Nao foi possivel ler o arquivo'); return; }
-    if (buf.length < 0xC0 || buf[0xB2] !== 0x96) { setStatus('Arquivo nao e uma ROM de GBA'); return; }
+    try { buf = new Uint8Array(await file.arrayBuffer()); } catch (e) { say(T.read, 'err'); return; }
+    if (buf.length < 0xC0 || buf[0xB2] !== 0x96) { say(T.notGba, 'err'); return; }
     const title = String.fromCharCode(...buf.slice(0xA0, 0xAC)).replace(/\0/g, '').trim();
     // Same rule as the native loader: any region of Super Monkey Ball Jr., nothing else.
-    if (title !== 'MONKEYBALLJR') { setStatus('ROM de outro jogo (' + (title || '?') + '): escolha Super Monkey Ball Jr.'); return; }
+    if (title !== 'MONKEYBALLJR') { say(T.other(title || '?'), 'err'); return; }
     const replacing = romPresent();
-    try { FS.writeFile(PREF + 'rom.gba', buf); } catch (e) { setStatus('Falha ao salvar a ROM'); return; }
+    try { FS.writeFile(PREF + 'rom.gba', buf); } catch (e) { say(T.save, 'err'); return; }
     // Wait for IndexedDB before a reload, or the new ROM would be lost.
     FS.syncfs(false, () => {
-      setStatus('ROM carregada');
+      say(T.loaded, 'ok');
       if (replacing) setTimeout(() => location.reload(), 300);
       else refreshRomUi();
     });
   }
-  document.getElementById('romInput').addEventListener('change', (ev) => {
+  function onPick(ev) {
     const file = ev.target.files[0];
     ev.target.value = '';  // picking the same file again must fire 'change' again
     importRom(file);
+  }
+  $('romInput').addEventListener('change', onPick);
+  $('wInput').addEventListener('change', onPick);
+  $('wpick').addEventListener('click', (e) => { if (!started) e.preventDefault(); });
+  $('wpick').addEventListener('keydown', (e) => {
+    if ((e.key === 'Enter' || e.key === ' ') && started) { e.preventDefault(); $('wInput').click(); }
   });
   // Drag & drop a .gba anywhere on the page.
-  window.addEventListener('dragover', (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+  const drop = $('wdrop');
+  window.addEventListener('dragover', (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; drop.classList.add('over'); });
+  window.addEventListener('dragleave', (e) => { if (!e.relatedTarget) drop.classList.remove('over'); });
   window.addEventListener('drop', (e) => {
     e.preventDefault();
+    drop.classList.remove('over');
     const f = e.dataTransfer && e.dataTransfer.files[0];
     if (f) importRom(f);
   });
 
   // Motion sensors: iOS needs an explicit permission from a user gesture.
-  document.getElementById('gyroBtn').addEventListener('click', async () => {
+  $('gyroBtn').addEventListener('click', async () => {
     try {
       if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
         const r = await DeviceMotionEvent.requestPermission();
-        if (r !== 'granted') { setStatus('Permissao de movimento negada'); return; }
+        if (r !== 'granted') { setStatus(T.denied); return; }
       }
-    } catch (e) { setStatus('Sensor indisponivel'); return; }
+    } catch (e) { setStatus(T.nosensor); return; }
     gyroOn = !gyroOn;
     Module.ccall('smbjr_set_control_mode', null, ['number'], [gyroOn ? 2 : 0]);  // 2 = gyro + finger
-    const b = document.getElementById('gyroBtn');
+    const b = $('gyroBtn');
     b.classList.toggle('on', gyroOn);
     b.setAttribute('aria-pressed', String(gyroOn));
-    document.getElementById('calBtn').hidden = !gyroOn;
-    setStatus(gyroOn ? 'Incline para rolar' : 'Controle por toque');
+    $('calBtn').hidden = !gyroOn;
+    setStatus(gyroOn ? T.tilt : T.touch);
   });
-  document.getElementById('calBtn').addEventListener('click', () => {
+  $('calBtn').addEventListener('click', () => {
     Module.ccall('smbjr_calibrate', null, [], []);
-    setStatus('Calibrado');
+    setStatus(T.calibrated);
   });
 
-  document.getElementById('fsBtn').addEventListener('click', async () => {
+  $('fsBtn').addEventListener('click', async () => {
     try {
       if (!document.fullscreenElement) {
         await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
@@ -207,7 +317,7 @@
   });
 
   // Toolbar fades while playing; any pointer movement brings it back.
-  const bar = document.getElementById('bar');
+  const bar = $('bar');
   let idleTimer;
   const wake = () => { bar.classList.remove('idle'); clearTimeout(idleTimer); idleTimer = setTimeout(() => romPresent() && bar.classList.add('idle'), 3500); };
   ['pointermove', 'pointerdown', 'keydown'].forEach((e) => window.addEventListener(e, wake, { passive: true }));

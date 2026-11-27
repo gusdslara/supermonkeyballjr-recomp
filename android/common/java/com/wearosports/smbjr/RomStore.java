@@ -43,26 +43,6 @@ public final class RomStore {
         return null;
     }
 
-    /** Folder inside the APK where debug builds carry the ROM (wear/dev-rom/, see wear/build.gradle). */
-    static final String BUNDLED_DIR = "devrom";
-
-    /**
-     * Debug builds only: imports the .gba packed in the APK. The APK copy cannot be removed;
-     * the game keeps just its private rom.gba. Returns false when the build carries no ROM.
-     */
-    public static boolean importBundled(Context c) throws IOException {
-        String[] names = c.getAssets().list(BUNDLED_DIR);
-        if (names == null) return false;
-        for (String n : names) {
-            if (!n.toLowerCase().endsWith(".gba")) continue;
-            String warn = importFrom(c, c.getAssets().open(BUNDLED_DIR + "/" + n));
-            if (warn != null && !hasRom(c)) throw new IOException(warn);
-            return hasRom(c);
-        }
-        return false;
-    }
-
-    /** Deletes every .gba (and partial upload) left in the drop folder. */
     public static void deleteDropped(Context c) {
         File[] files = dropDir(c).listFiles();
         if (files == null) return;

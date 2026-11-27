@@ -18,7 +18,7 @@ The game's ARM7TDMI code runs on the **libmgba** core (MPL-2.0), which interpret
 - a HUD read from the GBA sprite memory (OAM/VRAM) every frame and redrawn natively for round and wide screens;
 - the round lens, the flat-menu frame and the widescreen smart-stretch;
 - a single input layer (finger, wrist/phone gyro, gamepad, keyboard) that turns analog tilt into fine D-pad pulses (sigma-delta PWM);
-- ROM import with validation (QR/Wi-Fi on the watch, file picker on the phone, IndexedDB on the web) and EEPROM saves.
+- ROM import with validation (watch: Wi-Fi QR, the watch's own network or the companion phone app over Bluetooth; file picker on the phone; welcome screen picker + IndexedDB on the web) and EEPROM saves.
 
 All four platforms are playable today.
 
@@ -26,7 +26,7 @@ All four platforms are playable today.
 The game is no longer interpreted. Every instruction of Super Monkey Ball Jr. is translated **ahead of time** into C and compiled by each platform's own compiler (MinGW/GCC/Clang on desktop, the NDK on Wear OS and Android, Emscripten for the web), so the game runs as native x86-64, ARM64, ARMv7 or WebAssembly code.
 
 **How it works**
-- **`tools/recomp/recomp.py`** reads your ROM at build time and finds the code by recursive descent from the entry point, code pointers in literal pools and pointer tables, and the entry points learned at runtime (`entries.txt`). About 100,800 instructions are translated.
+- **`tools/recomp/recomp.py`** reads your ROM at build time and finds the code by recursive descent from the entry point, code pointers in literal pools and pointer tables, and the entry points learned at runtime (`entries.txt`). About 101,100 instructions are translated.
 - Each contiguous block of code becomes one C function. Every guest instruction becomes straight-line C with its opcode fields as constants, branches inside a block become `goto`s, and calls/returns go through a small address dispatcher.
 - The instruction semantics are mGBA's reference implementation (`isa-thumb.c` / `isa-arm.c`, MPL-2.0), turned into always-inline functions. The compiler folds the decoding away, and the recompiled code stays **cycle-exact** with the interpreter, so interrupts, timers and DMA happen at exactly the same instruction.
 - **RAM code:** the 3D renderer is ARM code that the game unpacks (LZ77) into IWRAM, in several overlays that replace each other between scenes. Each overlay is recompiled from its LZ77 stream in the ROM, and a guard checks the live bytes before a block runs, so the matching overlay is always the one that executes. The boot-time copies to IWRAM and mGBA's HLE BIOS (the interrupt dispatcher) are recompiled the same way.
@@ -37,13 +37,15 @@ The game is no longer interpreted. Every instruction of Super Monkey Ball Jr. is
 - **Equivalence:** `--hashlog FILE` writes a hash of the framebuffer + EWRAM + IWRAM after every frame. The same autoplay run with and without `--interp` must give identical files.
 - Current result on the 3,600-frame autoplay (boot, menus, stage play): **100% native: 0 interpreted instructions, 0 guard misses, per-frame hashes identical to the interpreter.**
 
+**Verified natively on:** x86-64 desktop (20,000 frames, 0 interpreted, hashes identical to the interpreter), WebAssembly (Chromium), Android arm64 and armeabi-v7a (phone), and x86-64 (Wear OS emulator). Every run logs `recomp: 101098 native instructions`.
+
 **Building it**
 ```bash
 cmake -S . -B build/rc -G Ninja -DCMAKE_BUILD_TYPE=Release -DSMBJR_ROM="path/Super Monkey Ball Jr. (USA).gba"
 cmake --build build/rc
 ./build/rc/smbjr rom.gba            # F10 switches between native code and the interpreter
 ```
-Android/Wear OS builds pick the ROM up from `android/wear/dev-rom/` (or `-PsmbjrRom=path`); `-PnoRecomp` builds the interpreter-only shell. Without a ROM at build time you get the Phase 1 shell. The generated C is derived from the game, so it is **never committed or distributed**: you produce it from your own ROM. A build from another ROM revision detects the mismatch and uses the interpreter.
+Android/Wear OS builds recompile only when you pass `-PsmbjrRom=path/to/your.gba` explicitly (nothing is picked up automatically); `-PnoRecomp` builds the interpreter-only shell; `-PsmbjrNdk=<version>` selects another NDK. Gradle 8.9 needs JDK 17 or 21. Without a ROM at build time you get the Phase 1 shell. The generated C is derived from the game, so it is **never committed or distributed**: you produce it from your own ROM. A build from another ROM revision detects the mismatch and uses the interpreter.
 
 > ⚠️ A build made with `SMBJR_ROM` (APK, `.exe` or `.wasm`) contains code translated from the game. Keep it for yourself: do not upload it to a store, a release page or a public web host. The public web build is the interpreter-only shell, which asks each player for their own ROM.
 
@@ -112,13 +114,17 @@ adb install -r android/wear/build/outputs/apk/debug/wear-debug.apk
 ```
 
 ### 3. ROM Setup
-1. Open the app on the watch: it shows a **QR code** with the transfer address.
-2. Scan it with a phone on the same Wi-Fi network and upload your `.gba`.
-3. The watch validates the ROM, imports it into private storage and deletes the uploaded file.
+Open the app on the watch: it shows the transfer screen. Any of these works, no internet needed:
 
-The watch has to stay unlocked with the app on screen during the upload (Wear OS blocks the network for background apps).
+| Route | How | Speed |
+| :--- | :--- | :--- |
+| **Wi-Fi** | Phone/PC on the same Wi-Fi as the watch (the router needs no internet): scan the QR or type the address, pick your `.gba`. | Fastest |
+| **Watch network** | No router around: long-press the QR (or tap when there is no Wi-Fi). The watch opens its own network: scan QR 1 to join, tap, scan QR 2 to open the page. Not every watch supports it. | Fast |
+| **Bluetooth** | Install the companion phone app (`android/companion`, same package as the watch app, signed with the same key) and pick the ROM there. It uses Wi-Fi by itself when it can reach the watch, otherwise Bluetooth. | Slower, fine for a 4 MB ROM |
 
-**Developer shortcut:** debug builds bundle any `.gba` placed in `android/wear/dev-rom/` and import it on first launch. Build with `-PwearNoRom` to leave it out. `*.gba` files are git-ignored.
+The watch validates the ROM (title `MONKEYBALLJR`), imports it into private storage and deletes the uploaded copy. Keep the app on screen during the transfer (Wear OS blocks the network for background apps).
+
+**No build ever contains a ROM** (debug or release). For development, `adb push` your `.gba` into `/sdcard/Android/data/com.wearosports.smbjr.wear/files/`.
 
 ---
 

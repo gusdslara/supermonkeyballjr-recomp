@@ -9,13 +9,13 @@ buildscript {
 }
 
 // Static recompilation (phase 2): the game's code is translated to C at build time from your own
-// ROM. Uses -PsmbjrRom=path/to/rom.gba, else the first .gba in wear/dev-rom/ (gitignored).
-// -PnoRecomp builds the interpreter-only shell.
+// ROM. Opt-in only, with -PsmbjrRom=path/to/rom.gba: a build made this way contains code derived
+// from the game and is for your own device only (never publish it). Without the flag the build is
+// the interpreter-only shell, which carries nothing from the game and asks each player for a ROM.
 def findRecompRom = { ->
     if (project.hasProperty('noRecomp')) return null
     if (project.hasProperty('smbjrRom')) return file(project.property('smbjrRom')).absolutePath
-    def rom = file('wear/dev-rom').listFiles()?.find { it.name.toLowerCase().endsWith('.gba') }
-    return rom?.absolutePath
+    return null
 }
 ext.recompRom = findRecompRom()
 if (ext.recompRom) {
@@ -26,7 +26,7 @@ if (ext.recompRom) {
 ext.smbNative = { android, String appId ->
     android.with {
         compileSdkVersion 34
-        ndkVersion "27.0.12077973"
+        ndkVersion (rootProject.findProperty("smbjrNdk") ?: "27.0.12077973")
         defaultConfig {
             applicationId appId
             minSdkVersion 26

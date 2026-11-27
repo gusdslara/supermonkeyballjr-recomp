@@ -65,22 +65,25 @@ public class LauncherActivity extends Activity {
         super.onDestroy();
     }
 
-    /** Watch: Wi-Fi transfer screen (QR + address). adb push into dropDir() still works too. */
+    /**
+     * Watch: transfer screen. Wi-Fi QR, the watch's own network (no router) and the companion
+     * phone app over Bluetooth all work at once. adb push into dropDir() still works too.
+     */
     private void showTransfer() {
         transfer = new RomTransferView(this);
         setContentView(transfer);
-        inbox = new RomInbox(this, RomStore.dropDir(this), new RomInbox.Listener() {
-            @Override public void onServerReady(String url, boolean[][] qr) { transfer.setQrCode(url, qr); }
-            @Override public void onProgress(int percent) { transfer.setProgress(percent); }
-            @Override public void onError(String msg) { transfer.setStatus(msg, 0xFFFF7366); }
-            @Override public void onFileReceived(File file) {
-                transfer.setStatus(RomTransferView.okText(), 0xFF66F28C);
+        inbox = new RomInbox(this, RomStore.dropDir(this), transfer.listener(file ->
                 transfer.postDelayed(() -> {
-                    if (!tryStart()) transfer.setStatus(RomTransferView.failText(), 0xFFFF7366);
-                }, 600);
-            }
-        });
+                    if (!tryStart()) transfer.setStatus(RomTransferView.failText(), RomTransferView.ERR);
+                }, 600)));
+        transfer.bind(inbox);
         inbox.start();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (inbox != null) inbox.onRequestPermissionsResult(requestCode, permissions, grantResults);
     }
 
     private boolean tryStart() {
@@ -99,14 +102,7 @@ public class LauncherActivity extends Activity {
                 }
             }
         }
-        if (!RomStore.hasRom(this)) {
-            // Debug builds carry the ROM in the APK (like the FireRed port): install = playable.
-            try {
-                RomStore.importBundled(this);
-            } catch (Exception e) {
-                if (status != null) status.setText("Erro ao importar: " + e.getMessage());
-            }
-        }
+        // No build ever carries the ROM: it only comes from the player (transfer, picker or adb).
         if (!RomStore.hasRom(this)) return false;
         // The game runs from its private copy (RomStore.romFile): copies sent over Wi-Fi or adb are not needed.
         RomStore.deleteDropped(this);

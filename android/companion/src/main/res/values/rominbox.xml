@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Per game: edit these three values. -->
+<resources>
+    <string name="app_name">Super Recomp Ball Jr. · Enviar ROM</string>
+    <string name="rominbox_game" translatable="false">Super Recomp Ball Jr.</string>
+    <color name="rominbox_accent">#FAC72E</color>
+    <bool name="rominbox_multi">false</bool>
+</resources>
