@@ -58,6 +58,10 @@ if(EMSCRIPTEN)
 		endif()
 	endif()
 endif()
+# mGBA 0.10.5 asks for an old cmake_minimum_required that CMake 4 rejects.
+if(NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
+	set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+endif()
 add_subdirectory(externals/mgba EXCLUDE_FROM_ALL)
 
 # ---------------------------------------------------------------- game shell
