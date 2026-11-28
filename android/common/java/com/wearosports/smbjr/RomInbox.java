@@ -492,13 +492,17 @@ public class RomInbox {
                 sendResponse(out, 200, "text/html; charset=utf-8", Page.html(lang).getBytes("UTF-8"));
             } else if ("GET".equalsIgnoreCase(method) && path.startsWith("/status")) {
                 sendResponse(out, 200, "application/json", statusJson());
+            } else if ("GET".equalsIgnoreCase(method) && path.startsWith("/have")) {
+                // Resume: how many bytes of this file the watch already has.
+                sendResponse(out, 200, "application/json",
+                        ("{\"have\":" + have(queryParam(path, "batch"), queryParam(path, "name")) + "}").getBytes("UTF-8"));
             } else if ("POST".equalsIgnoreCase(method) && path.startsWith("/upload")) {
-                Result r = accept(in, contentLength,
+                Result r = accept(in, contentLength, parseLong(queryParam(path, "size")), parseLong(queryParam(path, "pos")),
                         queryParam(path, "name"), queryParam(path, "batch"),
                         "1".equals(queryParam(path, "last")),
                         parseLong(queryParam(path, "offset")), parseLong(queryParam(path, "total")),
                         false);
-                sendResponse(out, r.code, "application/json", json(r.ok, r.msg, r.pending));
+                sendResponse(out, r.code, "application/json", json(r));
             } else if ("GET".equalsIgnoreCase(method) && path.startsWith("/favicon")) {
                 sendResponse(out, 204, "text/plain", new byte[0]);
             } else {
@@ -513,19 +517,35 @@ public class RomInbox {
 
     static final class Result {
         final int code; final boolean ok; final String msg; final boolean pending;
+        /** Connection cut: the partial file is kept, resend from {@link #have}. */
+        boolean retry; long have;
         Result(int code, boolean ok, String msg, boolean pending) { this.code = code; this.ok = ok; this.msg = msg; this.pending = pending; }
+    }
+
+    /** Bytes of batch/name already staged (0 if none): where a resumed upload continues. */
+    long have(String batch, String name) {
+        if (batch == null || batch.isEmpty()) batch = "single";
+        File f = new File(new File(inboxDir, safe(batch)), safe(name).isEmpty() ? "upload.bin" : safe(name));
+        return f.isFile() ? f.length() : 0;
     }
 
     /**
      * One file of a batch. Streams it into the staging folder; when it is the last one, the batch
      * is installed on a background thread and the result is reported through /status (pending=true).
      */
-    Result accept(InputStream in, long length, String name, String batch, boolean last,
+    Result accept(InputStream in, long length, long size, long pos, String name, String batch, boolean last,
                   long offset, long total, boolean bluetooth) {
         if (name == null) name = "";
         if (batch == null || batch.isEmpty()) batch = "single";
-        if (total <= 0) total = length;
+        if (pos < 0) pos = 0;
+        if (size <= 0) size = pos + length;  // older clients: one request per file, no resume
+        if (total <= 0) total = size;
         synchronized (lock) {
+            // The last file already arrived and the answer got lost in a dropped connection:
+            // the sender retries it; point it to /status instead of installing twice.
+            if (batch.equals(installedBatch)) {
+                return new Result(200, true, stateMsg, true);
+            }
             // A batch abandoned halfway (page closed) must not lock the inbox forever.
             boolean stale = busy && !"installing".equals(state) && System.currentTimeMillis() - lastActivity > 120000;
             if (busy && !stale && (receivingNow || !batch.equals(currentBatch))) {
@@ -538,7 +558,7 @@ public class RomInbox {
             lastActivity = System.currentTimeMillis();
         }
         try {
-            return acceptLocked(in, length, name, batch, last, offset, total, bluetooth);
+            return acceptLocked(in, length, size, pos, name, batch, last, offset, total, bluetooth);
         } finally {
             receivingNow = false;
             lastActivity = System.currentTimeMillis();
@@ -549,33 +569,42 @@ public class RomInbox {
     private volatile boolean receivingNow = false;
     private volatile long lastActivity = 0;
 
-    private Result acceptLocked(InputStream in, long length, String name, String batch, boolean last,
+    private Result acceptLocked(InputStream in, long length, long size, long pos, String name, String batch, boolean last,
                                 long offset, long total, boolean bluetooth) {
-        if (length <= 0 || length > RomInboxConfig.MAX_UPLOAD || !RomInboxConfig.wants(name, length)) {
-            final String err = Page.t(lang, RomInboxConfig.refuseKey(name, length));
+        if (length < 0 || (length == 0 && pos == 0) || pos + length != size || size > RomInboxConfig.MAX_UPLOAD || !RomInboxConfig.wants(name, size)) {
+            final String err = Page.t(lang, RomInboxConfig.refuseKey(name, size));
             post(() -> { if (listener != null) listener.onError(err); });
             abandon(batch);
             return new Result(413, false, err, false);
         }
-        if (freeBytes() < length + RomInboxConfig.extraSpace(name, length) + (8L << 20)) {
+        if (freeBytes() < length + RomInboxConfig.extraSpace(name, size) + (8L << 20)) {
             final String err = Page.t(lang, "noSpace");
             post(() -> { if (listener != null) listener.onError(err); });
             abandon(batch);
             return new Result(507, false, err, false);
         }
-        state = "receiving";
-        stateMsg = "";
         final String via = Page.t(lang, bluetooth ? "viaBt" : "viaWifi");
         File dir = new File(inboxDir, safe(batch));
         dir.mkdirs();
         File dest = new File(dir, safe(name).isEmpty() ? "upload.bin" : safe(name));
-        boolean okFile = receive(in, length, dest, offset, total, via);
+        if (pos > 0 && (!dest.isFile() || dest.length() < pos)) {
+            // Resume from a position we do not have: tell the sender where to restart.
+            Result r = new Result(409, false, Page.t(lang, "cut"), false);
+            r.retry = true;
+            r.have = dest.isFile() ? dest.length() : 0;
+            return r;
+        }
+        state = "receiving";
+        stateMsg = "";
+        boolean okFile = receive(in, length, dest, pos, offset, total, via);
         if (!okFile) {
-            abandon(batch);
-            state = "error";
-            stateMsg = Page.t(lang, "cut");
-            post(() -> { if (listener != null) listener.onError(Page.t(lang, "cut")); });
-            return new Result(500, false, stateMsg, false);
+            // Connection cut (Wi-Fi blip, phone locked, Bluetooth hiccup): keep what arrived so the
+            // sender can resume. An abandoned batch is dropped by the stale check in accept().
+            Result r = new Result(500, false, Page.t(lang, "cut"), false);
+            r.retry = true;
+            r.have = dest.isFile() ? dest.length() : 0;
+            post(() -> { if (listener != null) listener.onStatus(Page.t(lang, "cut")); });
+            return r;
         }
         if (!last) return new Result(200, true, "", false);
         installAsync(dir);
@@ -591,7 +620,10 @@ public class RomInbox {
         currentBatch = null;
     }
 
+    private volatile String installedBatch;
+
     private void installAsync(final File dir) {
+        installedBatch = currentBatch;
         state = "installing";
         statePct = 0;
         stateMsg = Page.t(lang, "installing");
@@ -652,9 +684,11 @@ public class RomInbox {
         }
     }
 
-    private boolean receive(InputStream in, long length, File dest, long offset, long total, String via) {
+    private boolean receive(InputStream in, long length, File dest, long pos, long offset, long total, String via) {
         int lastPct = -1;
-        try (FileOutputStream fos = new FileOutputStream(dest)) {
+        try (java.io.RandomAccessFile fos = new java.io.RandomAccessFile(dest, "rw")) {
+            fos.setLength(pos);
+            fos.seek(pos);
             byte[] buf = new byte[65536];
             long done = 0;
             long t0 = System.nanoTime();
@@ -663,7 +697,7 @@ public class RomInbox {
                 if (n < 0) break;
                 fos.write(buf, 0, n);
                 done += n;
-                final int pct = (int) ((offset + done) * 100 / Math.max(1, total));
+                final int pct = (int) ((offset + pos + done) * 100 / Math.max(1, total));
                 if (pct != lastPct) {
                     lastPct = pct;
                     statePct = pct;
@@ -676,11 +710,10 @@ public class RomInbox {
                     });
                 }
             }
-            if (done < length) { dest.delete(); return false; }
+            if (done < length) return false;
             fos.getFD().sync();
             return true;
         } catch (IOException e) {
-            dest.delete();
             return false;
         }
     }
@@ -749,8 +782,9 @@ public class RomInbox {
         return s == null ? "" : s.replace("\\", "\\\\").replace("\"", "\\\"");
     }
 
-    private static byte[] json(boolean ok, String msg, boolean pending) {
-        String s = "{\"ok\":" + ok + ",\"pending\":" + pending + ",\"msg\":\"" + jesc(msg) + "\"}";
+    private static byte[] json(Result r) {
+        String s = "{\"ok\":" + r.ok + ",\"pending\":" + r.pending + ",\"retry\":" + r.retry
+                + ",\"have\":" + r.have + ",\"msg\":\"" + jesc(r.msg) + "\"}";
         try { return s.getBytes("UTF-8"); } catch (Exception e) { return s.getBytes(); }
     }
 

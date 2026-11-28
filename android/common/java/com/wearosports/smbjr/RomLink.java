@@ -21,8 +21,9 @@ import java.util.concurrent.TimeUnit;
  * Protocol (paths):
  *   phone -> watch  message /rominbox/hello                  (empty)
  *   watch -> phone  message /rominbox/state                  {"game","url","busy","multi","accept"}
- *   phone -> watch  channel /rominbox/file?name=&size=&batch=&last=&offset=&total=   (file bytes)
- *   watch -> phone  message /rominbox/result                 {"ok","msg"}
+ *   phone -> watch  channel /rominbox/file?name=&size=&pos=&batch=&last=&offset=&total=   (bytes from pos)
+ *   watch -> phone  message /rominbox/result                 {"ok","msg"[,"retry","have"]}
+ * A cut transfer keeps its bytes on the watch: the phone resends from "have" (pos=have).
  * When /state carries a url the phone first tries plain HTTP to it (same Wi-Fi: much faster),
  * then falls back to the channel.
  * Shared across every Wear OS port; keep the copies identical except for the package.
@@ -35,7 +36,8 @@ final class RomLink {
     static final String FILE = "/rominbox/file";
     static final String RESULT = "/rominbox/result";
 
-    private final Activity activity;
+    /** Application context: Data Layer listeners must outlive the activity (screen off/locked). */
+    private final android.content.Context activity;
     private final RomInbox inbox;
     private volatile String peer;  // last phone that said hello
     private MessageClient.OnMessageReceivedListener msgListener;
@@ -43,7 +45,7 @@ final class RomLink {
     private boolean started;
 
     RomLink(Activity activity, RomInbox inbox) {
-        this.activity = activity;
+        this.activity = activity.getApplicationContext();
         this.inbox = inbox;
     }
 
@@ -116,13 +118,16 @@ final class RomLink {
         String p = channel.getPath();
         try (InputStream in = Tasks.await(cc.getInputStream(channel), 20, TimeUnit.SECONDS)) {
             long size = parse(RomInbox.queryParam(p, "size"));
-            RomInbox.Result r = inbox.accept(in, size,
+            long pos = parse(RomInbox.queryParam(p, "pos"));
+            RomInbox.Result r = inbox.accept(in, size - pos, size, pos,
                     RomInbox.queryParam(p, "name"), "bt-" + RomInbox.queryParam(p, "batch"),
                     "1".equals(RomInbox.queryParam(p, "last")),
                     parse(RomInbox.queryParam(p, "offset")), parse(RomInbox.queryParam(p, "total")),
                     true);
             // Non-final files and refusals answer right away; the final one answers from install.
-            if (!r.ok) result(false, r.msg);
+            if (!r.ok && r.retry) send(peer, RESULT, "{\"ok\":false,\"retry\":true,\"have\":" + r.have
+                    + ",\"msg\":\"" + RomInbox.jesc(r.msg) + "\"}");
+            else if (!r.ok) result(false, r.msg);
             else if (!r.pending) send(peer, RESULT, "{\"ok\":true,\"next\":true,\"msg\":\"\"}");
         } catch (Throwable t) {
             Log.w(TAG, "channel receive", t);

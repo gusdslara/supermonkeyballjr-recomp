@@ -73,6 +73,7 @@ public class RomSenderActivity extends Activity implements MessageClient.OnMessa
     private volatile String nodeId, nodeName;
     private volatile JSONObject watchState;
     private volatile boolean sending;
+    private volatile boolean resumed;
     private volatile JSONObject lastResult;
     private final Object resultLock = new Object();
     private List<Uri> pending;
@@ -238,14 +239,20 @@ public class RomSenderActivity extends Activity implements MessageClient.OnMessa
     @Override
     protected void onResume() {
         super.onResume();
-        try { Wearable.getMessageClient(this).addListener(this); } catch (Throwable ignored) {}
+        resumed = true;
+        // Application-context client: the listener survives the screen turning off mid-transfer.
+        try { Wearable.getMessageClient(getApplicationContext()).addListener(this); } catch (Throwable ignored) {}
         ui.post(hello);
     }
 
     @Override
     protected void onPause() {
+        resumed = false;
         ui.removeCallbacks(hello);
-        try { Wearable.getMessageClient(this).removeListener(this); } catch (Throwable ignored) {}
+        // While sending, keep listening: the watch's answer must not be lost with the screen off.
+        if (!sending) {
+            try { Wearable.getMessageClient(getApplicationContext()).removeListener(this); } catch (Throwable ignored) {}
+        }
         super.onPause();
     }
 
@@ -403,7 +410,11 @@ public class RomSenderActivity extends Activity implements MessageClient.OnMessa
         final List<Uri> uris = pending;
         pending = null;
         sending = true;
-        ui.post(() -> { pick.setEnabled(false); pick.setAlpha(.45f); bar.setVisibility(View.VISIBLE); bar.setProgress(0); });
+        SendKeepAlive.start(this);
+        ui.post(() -> {
+            getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            pick.setEnabled(false); pick.setAlpha(.45f); bar.setVisibility(View.VISIBLE); bar.setProgress(0);
+        });
         new Thread(() -> {
             boolean ok = false;
             String msg;
@@ -417,7 +428,12 @@ public class RomSenderActivity extends Activity implements MessageClient.OnMessa
             final boolean fOk = ok;
             final String fMsg = msg;
             sending = false;
+            SendKeepAlive.stop(this);
+            if (!resumed) {
+                try { Wearable.getMessageClient(getApplicationContext()).removeListener(this); } catch (Throwable ignored) {}
+            }
             ui.post(() -> {
+                getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 pick.setEnabled(true);
                 pick.setAlpha(1f);
                 pick.setText(fOk ? t("Enviar outro arquivo", "Send another file") : t("Escolher arquivo", "Choose file"));
@@ -450,7 +466,12 @@ public class RomSenderActivity extends Activity implements MessageClient.OnMessa
         String url = watchState != null && !watchState.isNull("url") ? watchState.optString("url", null) : null;
         if (url != null && reachable(url)) {
             ui.post(() -> route.setText(t("VIA WI-FI · RÁPIDO", "OVER WI-FI · FAST")));
-            return sendHttp(url, items, batch, total);
+            try {
+                return sendHttp(url, items, batch, total);
+            } catch (java.io.IOException wifiGone) {
+                // Wi-Fi did not come back: finish over Bluetooth (new batch, from the start).
+                batch = Long.toString(System.currentTimeMillis(), 36);
+            }
         }
         ui.post(() -> route.setText(t("VIA BLUETOOTH", "OVER BLUETOOTH")));
         return sendChannel(items, batch, total);
@@ -469,9 +490,43 @@ public class RomSenderActivity extends Activity implements MessageClient.OnMessa
         }
     }
 
-    private String query(Item it, String batch, boolean last, long offset, long total) throws Exception {
-        return "?name=" + URLEncoder.encode(it.name, "UTF-8") + "&size=" + it.size + "&batch=" + batch
+    private String query(Item it, String batch, boolean last, long offset, long total, long pos) throws Exception {
+        return "?name=" + URLEncoder.encode(it.name, "UTF-8") + "&size=" + it.size + "&pos=" + pos + "&batch=" + batch
                 + "&last=" + (last ? 1 : 0) + "&offset=" + offset + "&total=" + total;
+    }
+
+    /** Attempts per file before giving up (a dropped link is retried from where it stopped). */
+    private static final int TRIES = 30;
+
+    private void resuming() {
+        setStatus(t("Conexão oscilou. Retomando de onde parou...", "Connection dropped. Resuming where it stopped..."), "fg");
+    }
+
+    private static void backoff(int attempt) throws InterruptedException {
+        Thread.sleep(Math.min(5000, 500L * attempt));
+    }
+
+    /** Bytes of this file the watch already has (resume point), or -1 if the watch is unreachable. */
+    private long have(String url, String batch, Item it) {
+        try {
+            HttpURLConnection c = (HttpURLConnection) new URL(url + "/have?batch=" + batch + "&name="
+                    + URLEncoder.encode(it.name, "UTF-8")).openConnection();
+            c.setConnectTimeout(3000);
+            c.setReadTimeout(5000);
+            long h = new JSONObject(readAll(c.getInputStream())).optLong("have", 0);
+            c.disconnect();
+            return h;
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    private static void skip(InputStream in, long n) throws java.io.IOException {
+        while (n > 0) {
+            long k = in.skip(n);
+            if (k <= 0) { if (in.read() < 0) throw new java.io.IOException("short file"); k = 1; }
+            n -= k;
+        }
     }
 
     private String sendHttp(String url, List<Item> items, String batch, long total) throws Exception {
@@ -480,25 +535,45 @@ public class RomSenderActivity extends Activity implements MessageClient.OnMessa
         for (int i = 0; i < items.size(); i++) {
             Item it = items.get(i);
             boolean last = i == items.size() - 1;
-            HttpURLConnection c = (HttpURLConnection) new URL(url + "/upload" + query(it, batch, last, offset, total)).openConnection();
-            c.setDoOutput(true);
-            c.setRequestMethod("POST");
-            c.setFixedLengthStreamingMode(it.size);
-            c.setRequestProperty("Content-Type", "application/octet-stream");
-            c.setConnectTimeout(4000);
-            c.setReadTimeout(120000);
-            try (InputStream in = getContentResolver().openInputStream(it.uri); OutputStream out = c.getOutputStream()) {
-                copy(in, out, it.size, offset, total, t0);
-            } catch (java.io.IOException e) {
-                // The watch may refuse before reading the whole body: show its reason, not "interrupted".
-                String why = null;
-                try { why = new JSONObject(readAll(c.getErrorStream())).optString("msg", null); } catch (Exception ignored) {}
-                c.disconnect();
-                if (why != null && !why.isEmpty()) return "!" + why;
-                throw e;
+            long pos = 0;
+            JSONObject r = null;
+            for (int attempt = 0; r == null; attempt++) {
+                if (attempt > 0) {
+                    if (attempt >= TRIES) throw new java.io.IOException("Wi-Fi lost");
+                    resuming();
+                    backoff(attempt);
+                    long h = have(url, batch, it);
+                    if (h < 0) continue;  // watch not reachable yet: wait and ask again
+                    pos = Math.min(h, it.size);
+                }
+                HttpURLConnection c = null;
+                try {
+                    c = (HttpURLConnection) new URL(url + "/upload" + query(it, batch, last, offset, total, pos)).openConnection();
+                    c.setDoOutput(true);
+                    c.setRequestMethod("POST");
+                    c.setFixedLengthStreamingMode(it.size - pos);
+                    c.setRequestProperty("Content-Type", "application/octet-stream");
+                    c.setConnectTimeout(4000);
+                    c.setReadTimeout(60000);
+                    try (InputStream in = getContentResolver().openInputStream(it.uri); OutputStream out = c.getOutputStream()) {
+                        skip(in, pos);
+                        copy(in, out, it.size - pos, offset + pos, total, t0);
+                    } catch (java.io.IOException e) {
+                        // The watch may refuse before reading the whole body: show its reason.
+                        JSONObject why = null;
+                        try { why = new JSONObject(readAll(c.getErrorStream())); } catch (Exception ignored) {}
+                        if (why != null && !why.optBoolean("retry") && !why.optString("msg", "").isEmpty()) return "!" + why.optString("msg");
+                        continue;
+                    }
+                    JSONObject resp = new JSONObject(readAll(c.getResponseCode() < 400 ? c.getInputStream() : c.getErrorStream()));
+                    if (!resp.optBoolean("ok") && resp.optBoolean("retry")) continue;
+                    r = resp;
+                } catch (java.io.IOException e) {
+                    // connection dropped before or after the body: resume
+                } finally {
+                    if (c != null) c.disconnect();
+                }
             }
-            JSONObject r = new JSONObject(readAll(c.getResponseCode() < 400 ? c.getInputStream() : c.getErrorStream()));
-            c.disconnect();
             if (!r.optBoolean("ok")) return "!" + r.optString("msg");
             offset += it.size;
             if (last && r.optBoolean("pending")) return pollHttp(url);
@@ -528,28 +603,49 @@ public class RomSenderActivity extends Activity implements MessageClient.OnMessa
     }
 
     private String sendChannel(List<Item> items, String batch, long total) throws Exception {
-        ChannelClient cc = Wearable.getChannelClient(this);
+        ChannelClient cc = Wearable.getChannelClient(getApplicationContext());
         long offset = 0;
         long t0 = System.nanoTime();
         for (int i = 0; i < items.size(); i++) {
             Item it = items.get(i);
             boolean last = i == items.size() - 1;
-            synchronized (resultLock) { lastResult = null; }
-            ChannelClient.Channel ch = Tasks.await(cc.openChannel(nodeId, FILE + query(it, batch, last, offset, total)), 15, TimeUnit.SECONDS);
-            try (InputStream in = getContentResolver().openInputStream(it.uri);
-                 OutputStream out = Tasks.await(cc.getOutputStream(ch), 15, TimeUnit.SECONDS)) {
-                copy(in, out, it.size, offset, total, t0);
-            } catch (java.io.IOException e) {
-                // The watch closes the channel when it refuses a file: wait briefly for its reason.
-                JSONObject r = awaitResult(5);
+            long pos = 0;
+            JSONObject r = null;
+            for (int attempt = 0; r == null; attempt++) {
+                if (attempt > 0) {
+                    if (attempt >= TRIES) return "!" + t("O relógio não respondeu.", "The watch stopped answering.");
+                    resuming();
+                    backoff(attempt);
+                }
+                synchronized (resultLock) { lastResult = null; }
+                ChannelClient.Channel ch;
+                try {
+                    ch = Tasks.await(cc.openChannel(nodeId, FILE + query(it, batch, last, offset, total, pos)), 15, TimeUnit.SECONDS);
+                } catch (Exception e) {
+                    continue;  // Bluetooth not back yet
+                }
+                boolean sent = false;
+                try (InputStream in = getContentResolver().openInputStream(it.uri);
+                     OutputStream out = Tasks.await(cc.getOutputStream(ch), 15, TimeUnit.SECONDS)) {
+                    skip(in, pos);
+                    copy(in, out, it.size - pos, offset + pos, total, t0);
+                    sent = true;
+                } catch (Exception e) {
+                    // cut or refused: the watch's answer says which (and where to resume)
+                }
+                if (sent && last) setStatus(t("Preparando o jogo no relógio...", "Preparing the game on the watch..."), "fg");
+                JSONObject res = awaitResult(!sent ? 8 : last ? 30 * 60 : 120);
                 try { cc.close(ch); } catch (Throwable ignored) {}
-                if (r != null && !r.optBoolean("ok")) return "!" + r.optString("msg");
-                throw e;
+                if (res == null) {
+                    if (!sent) continue;  // no answer to a cut channel: resend this file from the start
+                    return "!" + t("O relógio não respondeu.", "The watch stopped answering.");
+                }
+                if (!res.optBoolean("ok") && res.optBoolean("retry")) {
+                    pos = Math.max(0, Math.min(res.optLong("have", 0), it.size));
+                    continue;
+                }
+                r = res;
             }
-            if (last) setStatus(t("Preparando o jogo no relógio...", "Preparing the game on the watch..."), "fg");
-            JSONObject r = awaitResult(last ? 30 * 60 : 120);
-            try { cc.close(ch); } catch (Throwable ignored) {}
-            if (r == null) return "!" + t("O relógio não respondeu.", "The watch stopped answering.");
             if (!r.optBoolean("ok")) return "!" + r.optString("msg");
             offset += it.size;
             if (last) return r.optString("msg");
