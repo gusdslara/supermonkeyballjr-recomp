@@ -10,6 +10,9 @@
 
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- ROM transfer keeps running with the screen off or locked (RomInbox$KeepAlive). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- ROM transfer: local HTTP server, never contacts the internet. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -30,6 +33,11 @@
         android:allowBackup="true">
 
         <meta-data android:name="com.google.android.wearable.standalone" android:value="true" />
+
+        <service
+            android:name="com.wearosports.smbjr.RomInbox$KeepAlive"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <activity
             android:name="com.wearosports.smbjr.LauncherActivity"

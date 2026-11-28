@@ -2,9 +2,18 @@ package com.wearosports.smbjr;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.Service;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.os.IBinder;
+import android.os.PowerManager;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
+import android.net.LinkAddress;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -75,6 +84,8 @@ public class RomInbox {
         default void onHotspot(String ssid, String pass, boolean[][] joinQr) {}
         /** Watch network is off again (stopped or failed). */
         default void onHotspotOff() {}
+        /** The address in the QR is gone (Wi-Fi or watch network dropped): hide the QR. */
+        default void onServerLost() {}
         /** Neutral progress text (e.g. "Receiving over Bluetooth", "Preparing 40%"). */
         default void onStatus(String msg) {}
     }
@@ -100,6 +111,11 @@ public class RomInbox {
     private ConnectivityManager connectivityManager;
     private ConnectivityManager.NetworkCallback wifiCallback;
     private volatile String serverIp;
+    /** IPv4 of the Wi-Fi network the watch is actually on (from its LinkProperties). */
+    private volatile String wifiIp;
+    private boolean autoHotspotTried = false;
+    /** No Wi-Fi address after this long: open the watch's own network by itself. */
+    private static final long AUTO_HOTSPOT_MS = 10000;
     private volatile String serverUrl;
     private volatile boolean running = false;
     private volatile boolean busy = false;
@@ -133,13 +149,29 @@ public class RomInbox {
         requestWifi();
         link = new RomLink(activity, this);
         link.start();
+        // Keep the CPU and Wi-Fi awake while waiting/receiving, even with the screen off or locked.
+        KeepAlive.start(activity);
         // Interfaces can come up late (Wi-Fi wakes on demand on watches): poll the IP for a while.
         mainHandler.postDelayed(ipPoll, 1500);
+        // Nowhere to connect (no known Wi-Fi in range): open the watch's own network by itself.
+        mainHandler.postDelayed(autoHotspot, AUTO_HOTSPOT_MS);
     }
+
+    private final Runnable autoHotspot = new Runnable() {
+        @Override
+        public void run() {
+            if (!running || autoHotspotTried || serverIp != null || busy
+                    || hotspotReservation != null || hotspotWanted) return;
+            autoHotspotTried = true;
+            Log.i(TAG, "No Wi-Fi address: starting the watch network");
+            startHotspot();
+        }
+    };
 
     public synchronized void stop() {
         running = false;
         mainHandler.removeCallbacks(ipPoll);
+        mainHandler.removeCallbacks(autoHotspot);
         final ServerSocket s = server;
         server = null;
         if (s != null) {
@@ -149,12 +181,12 @@ public class RomInbox {
             if ("done".equals(state)) new Handler(Looper.getMainLooper()).postDelayed(close, 4000);
             else close.run();
         }
-        if (wifiCallback != null && connectivityManager != null) {
-            try { connectivityManager.unregisterNetworkCallback(wifiCallback); } catch (Exception ignored) {}
-            wifiCallback = null;
-        }
+        releaseWifi();
         stopHotspot();
         if (link != null) { link.stop(); link = null; }
+        // After a successful install the socket lingers 4 s (see above): keep awake until then.
+        if ("done".equals(state)) mainHandler.postDelayed(() -> KeepAlive.stop(activity), 4500);
+        else KeepAlive.stop(activity);
     }
 
     boolean isRunning() { return running; }
@@ -172,7 +204,16 @@ public class RomInbox {
 
     // ---------------------------------------------------------------- Wi-Fi
 
+    private void releaseWifi() {
+        if (wifiCallback != null && connectivityManager != null) {
+            try { connectivityManager.unregisterNetworkCallback(wifiCallback); } catch (Exception ignored) {}
+        }
+        wifiCallback = null;
+        wifiIp = null;
+    }
+
     private void requestWifi() {
+        if (wifiCallback != null) return;
         connectivityManager = (ConnectivityManager) activity.getSystemService(Context.CONNECTIVITY_SERVICE);
         if (connectivityManager == null) return;
         NetworkRequest req = new NetworkRequest.Builder()
@@ -180,10 +221,28 @@ public class RomInbox {
                 .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 .build();
         wifiCallback = new ConnectivityManager.NetworkCallback() {
-            @Override public void onAvailable(Network network) { checkAndUpdateIp(); }
-            @Override public void onLinkPropertiesChanged(Network network, LinkProperties lp) { checkAndUpdateIp(); }
-            @Override public void onLost(Network network) { serverIp = null; checkAndUpdateIp(); }
+            @Override public void onAvailable(Network network) {
+                String ip = ipv4(connectivityManager.getLinkProperties(network));
+                if (ip != null) wifiIp = ip;
+                checkAndUpdateIp();
+            }
+            @Override public void onLinkPropertiesChanged(Network network, LinkProperties lp) {
+                wifiIp = ipv4(lp);
+                checkAndUpdateIp();
+            }
+            @Override public void onLost(Network network) { wifiIp = null; checkAndUpdateIp(); }
         };
+        // Already on Wi-Fi: take its address right away instead of waiting for the callback.
+        try {
+            for (Network n : connectivityManager.getAllNetworks()) {
+                NetworkCapabilities caps = connectivityManager.getNetworkCapabilities(n);
+                if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue;
+                String ip = ipv4(connectivityManager.getLinkProperties(n));
+                if (ip != null) { wifiIp = ip; break; }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "getAllNetworks", e);
+        }
         try {
             // Keeps Wi-Fi up on the watch (it prefers Bluetooth through the phone otherwise).
             // No internet capability required: a router without internet works too.
@@ -194,14 +253,42 @@ public class RomInbox {
         checkAndUpdateIp();
     }
 
+    /**
+     * Address to put in the QR. The watch network (when on) wins, then the Wi-Fi network's own
+     * address, then a wlan interface. Never another interface: a wrong QR is worse than a spinner.
+     */
+    private String currentIp() {
+        if (hotspotReservation != null) {
+            String ap = getLocalIpAddress(true);
+            if (ap != null) return ap;
+        }
+        if (wifiIp != null) return wifiIp;
+        return getLocalIpAddress(false);
+    }
+
+    private static String ipv4(LinkProperties lp) {
+        if (lp == null) return null;
+        for (LinkAddress la : lp.getLinkAddresses()) {
+            InetAddress a = la.getAddress();
+            if (a instanceof Inet4Address && !a.isLoopbackAddress() && !a.isLinkLocalAddress()) return a.getHostAddress();
+        }
+        return null;
+    }
+
     private synchronized void checkAndUpdateIp() {
-        String ip = getLocalIpAddress();
+        String ip = currentIp();
         int port = boundPort;
         if (ip == null || port <= 0) {
-            if (ip == null && serverIp != null) {
+            if (ip == null && serverUrl != null) {
+                // Never leave a QR on screen that points nowhere.
                 serverIp = null;
                 serverUrl = null;
-                post(() -> { if (listener != null) listener.onError(Page.t(lang, "noWifi")); });
+                final boolean ap = hotspotReservation != null || hotspotWanted;
+                post(() -> {
+                    if (listener == null) return;
+                    listener.onServerLost();
+                    if (!ap) listener.onError(Page.t(lang, "noWifi"));
+                });
             }
             return;
         }
@@ -241,6 +328,10 @@ public class RomInbox {
             return;  // continues in onRequestPermissionsResult
         }
         if (listener != null) listener.onStatus(Page.t(lang, "hotspotStarting"));
+        // Most watches have one Wi-Fi radio: holding a station (Wi-Fi) request makes the system
+        // tear the watch network down right after it starts. Let go of it while the network is on.
+        releaseWifi();
+        KeepAlive.start(activity, false);
         WifiManager wm = (WifiManager) activity.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
         if (wm == null) { hotspotFailed(); return; }
         try {
@@ -257,7 +348,15 @@ public class RomInbox {
                     serverIp = null;  // the hotspot interface brings a new address
                     checkAndUpdateIp();
                 }
-                @Override public void onStopped() { hotspotReservation = null; post(() -> { if (listener != null) listener.onHotspotOff(); }); }
+                @Override public void onStopped() {
+                    Log.w(TAG, "LocalOnlyHotspot stopped by the system");
+                    hotspotReservation = null;
+                    hotspotWanted = false;
+                    if (running) { requestWifi(); KeepAlive.start(activity, true); }
+                    serverIp = null;  // back to the Wi-Fi address, if any
+                    checkAndUpdateIp();
+                    post(() -> { if (listener != null) listener.onHotspotOff(); });
+                }
                 @Override public void onFailed(int reason) {
                     Log.w(TAG, "LocalOnlyHotspot failed: " + reason);
                     hotspotReservation = null;
@@ -272,6 +371,7 @@ public class RomInbox {
 
     private void hotspotFailed() {
         hotspotWanted = false;
+        if (running) mainHandler.post(() -> { requestWifi(); KeepAlive.start(activity, true); });
         post(() -> {
             if (listener == null) return;
             listener.onHotspotOff();
@@ -285,6 +385,7 @@ public class RomInbox {
         hotspotReservation = null;
         if (r != null && Build.VERSION.SDK_INT >= 26) {
             try { ((WifiManager.LocalOnlyHotspotReservation) r).close(); } catch (Exception ignored) {}
+            if (running) { requestWifi(); KeepAlive.start(activity, true); serverIp = null; checkAndUpdateIp(); }
             post(() -> { if (listener != null) listener.onHotspotOff(); });
         }
     }
@@ -653,24 +754,26 @@ public class RomInbox {
         try { return s.getBytes("UTF-8"); } catch (Exception e) { return s.getBytes(); }
     }
 
-    private static String getLocalIpAddress() {
+    /**
+     * Interface scan. hotspot=true: the watch network's interface (ap*, swlan*, softap*, or a second
+     * wlan when wlan0 is the station). hotspot=false: wlan0-style station interface only.
+     */
+    private static String getLocalIpAddress(boolean hotspot) {
         try {
-            String wlan = null, ap = null, fallback = null;
+            String wlan = null, wlanOther = null, ap = null;
             for (NetworkInterface nif : Collections.list(NetworkInterface.getNetworkInterfaces())) {
                 if (!nif.isUp() || nif.isLoopback()) continue;
                 String n = nif.getName();
                 for (InetAddress addr : Collections.list(nif.getInetAddresses())) {
-                    if (!(addr instanceof Inet4Address) || addr.isLoopbackAddress()) continue;
+                    if (!(addr instanceof Inet4Address) || addr.isLoopbackAddress() || addr.isLinkLocalAddress()) continue;
                     String a = addr.getHostAddress();
-                    if (n.startsWith("wlan") && wlan == null) wlan = a;
-                    else if ((n.startsWith("ap") || n.startsWith("swlan") || n.startsWith("softap")) && ap == null) ap = a;
-                    else if (fallback == null && addr.isSiteLocalAddress() && !n.startsWith("rmnet")
-                            && !n.startsWith("bt") && !n.startsWith("dummy") && !n.startsWith("tun")) fallback = a;
+                    if (n.startsWith("ap") || n.startsWith("swlan") || n.startsWith("softap")) { if (ap == null) ap = a; }
+                    else if (n.equals("wlan0")) wlan = a;
+                    else if (n.startsWith("wlan") && wlanOther == null) wlanOther = a;
                 }
             }
-            if (wlan != null) return wlan;
-            if (ap != null) return ap;
-            return fallback;
+            if (hotspot) return ap != null ? ap : (wlanOther != null ? wlanOther : wlan);
+            return wlan != null ? wlan : wlanOther;
         } catch (Exception ignored) {}
         return null;
     }
@@ -691,5 +794,95 @@ public class RomInbox {
             Log.e(TAG, "QR generation failed", e);
             return null;
         }
+    }
+
+    // ---------------------------------------------------------------- keep alive
+
+    /**
+     * Foreground service that only holds a partial wake lock and a Wi-Fi lock while the transfer
+     * screen is up, so a locked or dark watch keeps its Wi-Fi, its watch network and the upload
+     * going. Declare it in the manifest as ".RomInbox$KeepAlive" with
+     * foregroundServiceType="dataSync".
+     */
+    public static class KeepAlive extends Service {
+        private static final String CHANNEL = "rom_transfer";
+        private PowerManager.WakeLock wake;
+        private WifiManager.WifiLock wifi;
+
+        static void start(Context c) { start(c, true); }
+
+        /** wifiLock=false while the watch network is on: a Wi-Fi lock makes Wear OS turn the
+         *  station back on, which takes the watch network down. */
+        static void start(Context c, boolean wifiLock) {
+            try {
+                Intent i = new Intent(c, KeepAlive.class).putExtra("wifiLock", wifiLock);
+                if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i); else c.startService(i);
+            } catch (Exception e) {
+                Log.w(TAG, "KeepAlive start", e);
+            }
+        }
+
+        static void stop(Context c) {
+            try { c.stopService(new Intent(c, KeepAlive.class)); } catch (Exception ignored) {}
+        }
+
+        @Override
+        @SuppressWarnings("deprecation")
+        public int onStartCommand(Intent intent, int flags, int startId) {
+            boolean pt = Locale.getDefault().getLanguage().equals("pt");
+            Notification.Builder b;
+            if (Build.VERSION.SDK_INT >= 26) {
+                NotificationManager nm = getSystemService(NotificationManager.class);
+                if (nm != null) nm.createNotificationChannel(new NotificationChannel(CHANNEL,
+                        pt ? "Envio da ROM" : "ROM transfer", NotificationManager.IMPORTANCE_LOW));
+                b = new Notification.Builder(this, CHANNEL);
+            } else {
+                b = new Notification.Builder(this);
+            }
+            Notification n = b.setSmallIcon(getApplicationInfo().icon)
+                    .setContentTitle(RomInboxConfig.GAME)
+                    .setContentText(pt ? "Aguardando a ROM" : "Waiting for the ROM")
+                    .setOngoing(true)
+                    .build();
+            try {
+                if (Build.VERSION.SDK_INT >= 29) startForeground(0x5A2, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+                else startForeground(0x5A2, n);
+            } catch (Exception e) {
+                Log.w(TAG, "startForeground", e);
+            }
+            if (wake == null) {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, getPackageName() + ":rom-transfer");
+                    wake.setReferenceCounted(false);
+                    wake.acquire(2 * 60 * 60 * 1000L);
+                }
+            }
+            boolean wantWifiLock = intent == null || intent.getBooleanExtra("wifiLock", true);
+            if (!wantWifiLock && wifi != null) {
+                if (wifi.isHeld()) wifi.release();
+                wifi = null;
+            }
+            if (wantWifiLock && wifi == null) {
+                WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wm != null) {
+                    wifi = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, getPackageName() + ":rom-transfer");
+                    wifi.setReferenceCounted(false);
+                    wifi.acquire();
+                }
+            }
+            return START_NOT_STICKY;
+        }
+
+        @Override
+        public void onDestroy() {
+            if (wake != null && wake.isHeld()) wake.release();
+            if (wifi != null && wifi.isHeld()) wifi.release();
+            wake = null;
+            wifi = null;
+            super.onDestroy();
+        }
+
+        @Override public IBinder onBind(Intent intent) { return null; }
     }
 }
