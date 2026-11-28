@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(smbjr C)
+project(smbjr VERSION 1.0.0 LANGUAGES C)
 if(WIN32)
 	enable_language(RC)
 endif()
@@ -57,6 +57,10 @@ if(EMSCRIPTEN)
 			message(FATAL_ERROR "Could not apply ${MGBA_PATCH}")
 		endif()
 	endif()
+endif()
+# mGBA 0.10.5 asks for an old cmake_minimum_required that CMake 4 rejects.
+if(NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
+	set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 endif()
 add_subdirectory(externals/mgba EXCLUDE_FROM_ALL)
 
@@ -145,6 +149,32 @@ else()
 			add_custom_command(TARGET smbjr POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
 				${CMAKE_CURRENT_SOURCE_DIR}/web/${icon} $<TARGET_FILE_DIR:smbjr>/${icon})
 		endforeach()
+	endif()
+	if(APPLE)
+		# macOS .app / iOS .app bundle (the iOS one is packed as an unsigned .ipa by CI).
+		set_target_properties(smbjr PROPERTIES
+			MACOSX_BUNDLE TRUE
+			OUTPUT_NAME "SuperRecompBallJr"
+			MACOSX_BUNDLE_GUI_IDENTIFIER "io.github.gusdslara.smbjr"
+			MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+			MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+			XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "io.github.gusdslara.smbjr")
+		if(IOS)
+			file(GLOB IOS_ICONS ${CMAKE_CURRENT_SOURCE_DIR}/res/ios/Icon-*.png)
+			list(FILTER IOS_ICONS EXCLUDE REGEX "Icon-1024")
+			target_sources(smbjr PRIVATE ${IOS_ICONS})
+			set_target_properties(smbjr PROPERTIES
+				MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/res/apple/Info-iOS.plist.in
+				RESOURCE "${IOS_ICONS}"
+				XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
+				XCODE_ATTRIBUTE_COMBINE_HIDPI_IMAGES "NO"
+				XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET "14.0")
+		else()
+			target_sources(smbjr PRIVATE res/smbjr.icns)
+			set_target_properties(smbjr PROPERTIES
+				MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/res/apple/Info-macOS.plist.in
+				RESOURCE res/smbjr.icns)
+		endif()
 	endif()
 endif()
 

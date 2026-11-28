@@ -1,0 +1,69 @@
+# Tag v* -> build every platform, publish a GitHub Release with SHA256SUMS, deploy the web build
+# to GitHub Pages. Release-signed Android APKs are built locally (the keystore never leaves the
+# maintainer's machine) and added to the Release afterwards; see RELEASING.md.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to (re)build
+        required: true
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ inputs.tag || github.ref_name }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Collect assets
+        run: |
+          mkdir -p assets
+          for d in linux windows macos ios web; do cp artifacts/$d/* assets/; done
+          ls -la assets
+      - name: Create or update the Release
+        run: |
+          notes=.github/release-notes/${TAG}.md
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" assets/* --clobber
+          elif [ -f "$notes" ]; then
+            gh release create "$TAG" assets/* --title "Super Recomp Ball Jr. ${TAG}" --notes-file "$notes"
+          else
+            gh release create "$TAG" assets/* --title "Super Recomp Ball Jr. ${TAG}" --generate-notes
+          fi
+      - name: SHA256SUMS over every asset of the Release
+        run: |
+          mkdir -p all && cd all
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --skip-existing
+          rm -f SHA256SUMS
+          sha256sum -- * | sort -k2 > SHA256SUMS
+          cat SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
+
+  pages:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4

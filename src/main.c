@@ -177,10 +177,38 @@ static void poll_picked_rom(void) {
 	}
 }
 #define HAS_ROM_PICKER 1
+
+#if defined(SDL_PLATFORM_IOS)
+// iOS has no SDL file dialog. The .gba arrives through Share / "Open in" (SDL sends a drop
+// event; iOS copies the file into Documents/Inbox) or the Files app, where Documents is shared
+// (On My iPhone > Super Recomp Ball Jr.). Any .gba found there is imported and then removed.
+static void import_from_documents(void) {
+	const char* docs = SDL_GetUserFolder(SDL_FOLDER_DOCUMENTS);
+	if (!docs) {
+		return;
+	}
+	static const char* const sub[] = { "", "Inbox/" };
+	for (int d = 0; d < 2 && !A.running; ++d) {
+		char dir[1024];
+		SDL_snprintf(dir, sizeof(dir), "%s%s", docs, sub[d]);
+		int n = 0;
+		char** files = SDL_GlobDirectory(dir, "*.gba", SDL_GLOB_CASEINSENSITIVE, &n);
+		for (int i = 0; files && i < n && !A.running; ++i) {
+			char p[1024];
+			SDL_snprintf(p, sizeof(p), "%s%s", dir, files[i]);
+			import_rom(p);
+			if (A.running) {
+				SDL_RemovePath(p);
+			}
+		}
+		SDL_free(files);
+	}
+}
+#endif
 #endif
 
 SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
-	SDL_SetAppMetadata("Super Recomp Ball Jr.", "0.1.0", "com.wearosports.smbjr");
+	SDL_SetAppMetadata("Super Recomp Ball Jr.", "1.0.0", "com.wearosports.smbjr");
 	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
 	SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "1");  // mouse simulates a finger on desktop
 	SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
@@ -581,6 +609,11 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
 		if (++poll % 30 == 0 && try_load_rom()) {
 			return SDL_APP_CONTINUE;
 		}
+#if defined(SDL_PLATFORM_IOS)
+		if (poll % 30 == 0) {
+			import_from_documents();
+		}
+#endif
 		SDL_SetRenderDrawColor(A.ren, 0, 0, 0, 255);
 		SDL_RenderClear(A.ren);
 		int w, h;
@@ -594,6 +627,9 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
 		SDL_SetRenderDrawColor(A.ren, 255, 255, 255, 255);
 #ifdef __EMSCRIPTEN__
 		SDL_RenderDebugText(A.ren, x, y + 20, "Escolha o arquivo .gba (botao ROM acima).");
+#elif defined(SDL_PLATFORM_IOS)
+		SDL_RenderDebugText(A.ren, x, y + 20, "Share the .gba to this app, or copy it to");
+		SDL_RenderDebugText(A.ren, x, y + 32, "Files > On My iPhone > Super Recomp Ball Jr.");
 #elif defined(HAS_ROM_PICKER)
 		SDL_RenderDebugText(A.ren, x, y + 20, "Clique aqui (ou Ctrl+O) para escolher");
 		SDL_RenderDebugText(A.ren, x, y + 32, "o arquivo .gba, ou arraste-o para a janela.");
