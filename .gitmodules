@@ -1,6 +1,8 @@
 [submodule "externals/SDL"]
 	path = externals/SDL
 	url = https://github.com/libsdl-org/SDL.git
+	ignore = dirty
 [submodule "externals/mgba"]
 	path = externals/mgba
 	url = https://github.com/mgba-emu/mgba.git
+	ignore = dirty

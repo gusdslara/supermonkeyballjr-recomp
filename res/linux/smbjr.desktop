@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Super Recomp Ball Jr.
+Comment=Native SDL3 port of a GBA rolling-ball game (bring your own ROM)
+Exec=smbjr %f
+Icon=smbjr
+Terminal=false
+Categories=Game;ArcadeGame;
+MimeType=application/x-gba-rom;

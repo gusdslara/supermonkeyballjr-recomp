@@ -1,0 +1,211 @@
+# Builds every platform. Called by ci.yml (push / pull request) and release.yml (tags).
+# No job ever has a ROM: every artifact is the interpreter-only shell, which asks the player
+# for their own copy at runtime. The "Check" steps fail the build if a .gba ends up packaged.
+name: build
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Version string used in artifact names
+        type: string
+        default: dev
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  linux:
+    name: Linux x86_64 (tar.gz + AppImage)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install SDL3 build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build pkg-config file \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libdbus-1-dev libudev-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev \
+            libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols \
+            libegl1-mesa-dev libgl1-mesa-dev libgles2-mesa-dev libdecor-0-dev libdrm-dev libgbm-dev \
+            libfuse2
+      - name: Build
+        run: |
+          cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/linux
+      - name: Package
+        run: |
+          name=smbjr-${VERSION}-linux-x86_64
+          mkdir -p dist "$name"
+          cp build/linux/smbjr res/icon-128.png res/linux/smbjr.desktop LICENSE "$name/"
+          cp .github/dist/README-desktop.txt "$name/README.txt"
+          tar -czf "dist/$name.tar.gz" "$name"
+          # AppImage
+          curl -fsSL -o linuxdeploy https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          chmod +x linuxdeploy
+          mkdir -p icon && cp res/icon-128.png icon/smbjr.png
+          ./linuxdeploy --appimage-extract-and-run --appdir AppDir \
+            -e build/linux/smbjr -d res/linux/smbjr.desktop -i icon/smbjr.png --output appimage
+          mv Super_Recomp_Ball_Jr.*-x86_64.AppImage "dist/smbjr-${VERSION}-linux-x86_64.AppImage" \
+            || mv ./*.AppImage "dist/smbjr-${VERSION}-linux-x86_64.AppImage"
+          ls -la dist
+      - name: Check (no ROM data)
+        run: |
+          ! tar -tzf dist/*.tar.gz | grep -i '\.gba$'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*
+
+  windows:
+    name: Windows x86_64 (MinGW-w64, zip)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install MinGW-w64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build mingw-w64 zip
+      - name: Build
+        run: |
+          cmake -S . -B build/win -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake
+          cmake --build build/win
+          x86_64-w64-mingw32-strip build/win/smbjr.exe
+      - name: Package
+        run: |
+          name=smbjr-${VERSION}-windows-x86_64
+          mkdir -p dist "$name"
+          cp build/win/smbjr.exe LICENSE "$name/"
+          cp .github/dist/README-desktop.txt "$name/README.txt"
+          zip -r9 "dist/$name.zip" "$name"
+          ! unzip -l "dist/$name.zip" | grep -i '\.gba$'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*
+
+  macos:
+    name: macOS universal (.app, zip)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Build
+        run: |
+          brew list ninja >/dev/null 2>&1 || brew install ninja
+          cmake -S . -B build/mac -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+          cmake --build build/mac
+      - name: Package
+        run: |
+          app=build/mac/SuperRecompBallJr.app
+          lipo -info "$app/Contents/MacOS/SuperRecompBallJr"
+          codesign --force --deep -s - "$app"   # ad-hoc signature (not notarized)
+          mkdir -p dist pkg
+          cp -R "$app" "pkg/Super Recomp Ball Jr.app"
+          cp LICENSE pkg/
+          cp .github/dist/README-desktop.txt pkg/README.txt
+          (cd pkg && ditto -c -k --sequesterRsrc . "../dist/smbjr-${VERSION}-macos-universal.zip")
+          ! unzip -l dist/*.zip | grep -i '\.gba$'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*
+
+  ios:
+    name: iOS (unsigned .ipa)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Build
+        run: |
+          cmake -S . -B build/ios -G Xcode -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
+          cmake --build build/ios --config Release --target smbjr -- \
+            -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+      - name: Package unsigned .ipa
+        run: |
+          app=$(find build/ios -name 'SuperRecompBallJr.app' -type d -path '*iphoneos*' | head -1)
+          echo "app: $app"
+          ls "$app"
+          plutil -p "$app/Info.plist" | head -40
+          mkdir -p dist Payload
+          cp -R "$app" Payload/
+          zip -qry "dist/smbjr-${VERSION}-ios-unsigned.ipa" Payload
+          ! unzip -l dist/*.ipa | grep -i '\.gba$'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios
+          path: dist/*
+
+  web:
+    name: Web (WebAssembly)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 7.0.1
+      - name: Build
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build zip
+          emcmake cmake -S . -B build/web -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/web
+      - name: Package
+        run: |
+          mkdir -p dist site
+          cp build/web/smbjr.html build/web/smbjr.js build/web/smbjr.wasm build/web/*.png build/web/favicon.ico site/
+          cp site/smbjr.html site/index.html
+          (cd site && zip -r9 "../dist/smbjr-${VERSION}-web.zip" .)
+          ! unzip -l dist/*.zip | grep -i '\.gba$'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: dist/*
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  android:
+    name: Android + Wear OS (debug-signed smoke build)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Install NDK
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.0.12077973" "cmake;3.22.1" >/dev/null
+      - name: Build APKs
+        working-directory: android
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          chmod +x gradlew
+          ./gradlew --no-daemon -PnoRecomp :wear:assembleDebug :app:assembleDebug :companion:assembleDebug
+      - name: Collect
+        run: |
+          mkdir -p dist
+          cp android/wear/build/outputs/apk/debug/wear-debug.apk dist/smbjr-${VERSION}-wearos-debug.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk dist/smbjr-${VERSION}-android-phone-debug.apk
+          cp android/companion/build/outputs/apk/debug/companion-debug.apk dist/smbjr-${VERSION}-android-companion-debug.apk
+          for a in dist/*.apk; do ! unzip -l "$a" | grep -i '\.gba$'; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-debug
+          path: dist/*

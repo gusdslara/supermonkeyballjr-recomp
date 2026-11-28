@@ -71,4 +71,15 @@ res = os.path.join(ROOT, 'res')
 os.makedirs(res, exist_ok=True)
 fit(full, 256).save(os.path.join(res, 'icon.ico'), sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
 fit(full, 128).save(os.path.join(res, 'icon-128.png'))
+
+# Apple: macOS .icns (full badge, transparency is fine) and iOS app icons (opaque, like the
+# touch icon). The iOS bundle lists them as CFBundleIconFiles, so no asset catalog is needed.
+fit(full, 1024).save(os.path.join(res, 'smbjr.icns'))
+ios = os.path.join(res, 'ios')
+os.makedirs(ios, exist_ok=True)
+for name, px in (('Icon-60@2x', 120), ('Icon-60@3x', 180), ('Icon-76', 76), ('Icon-76@2x', 152),
+                 ('Icon-83.5@2x', 167), ('Icon-1024', 1024)):
+    sqi = Image.new('RGBA', (px, px), (254, 182, 0, 255))
+    sqi.alpha_composite(fit(ring_clean, px))
+    sqi.convert('RGB').save(os.path.join(ios, name + '.png'))
 print('ring', (cx, cy, d), 'ok')
