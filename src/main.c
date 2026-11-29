@@ -208,7 +208,7 @@ static void import_from_documents(void) {
 #endif
 
 SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
-	SDL_SetAppMetadata("Super Recomp Ball Jr.", "1.0.0", "com.wearosports.smbjr");
+	SDL_SetAppMetadata("Super Recomp Ball Jr.", "1.0.1", "com.wearosports.smbjr");
 	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
 	SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "1");  // mouse simulates a finger on desktop
 	SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
