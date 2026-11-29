@@ -43,6 +43,7 @@ final class Page {
                 "installing", "Preparando o jogo",
                 "okGame", "Pronto! O jogo está abrindo no relógio.",
                 "cut", "O envio foi interrompido. Tente de novo.",
+                "resume", "Conexão oscilou. Retomando de onde parou...",
                 "noSpace", "Não há espaço livre suficiente no relógio.",
                 "noWifi", "Sem Wi-Fi. Toque para usar a rede do relógio.",
                 "noPort", "Não foi possível abrir o servidor.",
@@ -75,6 +76,7 @@ final class Page {
                 "installing", "Preparing the game",
                 "okGame", "Done! The game is opening on the watch.",
                 "cut", "The upload was interrupted. Try again.",
+                "resume", "Connection dropped. Resuming where it stopped...",
                 "noSpace", "Not enough free space on the watch.",
                 "noWifi", "No Wi-Fi. Tap to use the watch network.",
                 "noPort", "Could not start the server.",
@@ -174,7 +176,7 @@ final class Page {
                 + "<p class=\"note\">" + esc(t(l, "privacy")) + "</p>"
                 + "<script>(function(){"
                 + "var S=" + js(t(l, "sending")) + ",K=" + js(t(l, "keep")) + ",C=" + js(t(l, "cut"))
-                + ",L=" + js(t(l, "lost")) + ",A=" + js(t(l, "again")) + ",P=" + js(t(l, multi ? "pickMany" : "pick"))
+                + ",L=" + js(t(l, "lost")) + ",RT=" + js(t(l, "resume")) + ",A=" + js(t(l, "again")) + ",P=" + js(t(l, multi ? "pickMany" : "pick"))
                 + ",W=" + js(t(l, "checkWatch")) + ",I=" + js(t(l, "installing")) + ",N=" + js(t(l, "notRom")) + ",SK=" + js(t(l, "skipped"))
                 + ",MULTI=" + multi + ",ACC=" + js(RomInboxConfig.ACCEPT.toLowerCase(java.util.Locale.ROOT)) + ";"
                 + "var exts=ACC.split(',').map(function(s){return s.trim()}).filter(function(s){return s.charAt(0)==='.'});"
@@ -200,13 +202,21 @@ final class Page {
                 + "use.sort(function(a,c){return a.name<c.name?-1:1});"
                 + "var total=use.reduce(function(s,x){return s+x.size},0),batch=Date.now().toString(36)+Math.random().toString(36).slice(2,6),off=0,i=0;"
                 + "lock(true);m.className='';m.textContent=S+'... '+K;b.style.display='block';set(0);"
-                + "(function next(){var file=use[i],last=i===use.length-1,x=new XMLHttpRequest();"
-                + "x.open('POST','/upload?name='+encodeURIComponent(file.name)+'&batch='+batch+'&last='+(last?1:0)+'&offset='+off+'&total='+total);"
-                + "x.upload.onprogress=function(e){if(e.lengthComputable){var k=Math.min(99,Math.floor((off+e.loaded)*100/total));set(k);m.textContent=S+' '+k+'%. '+K;}};"
-                + "x.onload=function(){var r;try{r=JSON.parse(x.responseText)}catch(e){r={ok:false,msg:C}}"
-                + "if(!r.ok){done(false,r.msg||C);return;}off+=file.size;i++;"
-                + "if(!last){next();return;}if(r.pending){m.className='';m.textContent=r.msg||I;b.classList.add('wait');poll();}else done(true,r.msg);};"
-                + "x.onerror=function(){done(false,L);};x.send(file);})();}"
+                // Resumable: a cut upload asks the watch how much it has (/have) and continues from
+                // there, retrying for a while (Wi-Fi blip, watch or phone screen off).
+                + "var tries=0,E=encodeURIComponent;"
+                + "(function next(pos){var file=use[i],last=i===use.length-1,x=new XMLHttpRequest(),lastP=Date.now(),gone=false;"
+                + "x.open('POST','/upload?name='+E(file.name)+'&batch='+batch+'&last='+(last?1:0)+'&offset='+off+'&total='+total+'&size='+file.size+'&pos='+pos);"
+                + "var wd=setInterval(function(){if(Date.now()-lastP>20000){x.abort();}},2000);"
+                + "function again(){if(gone)return;gone=true;clearInterval(wd);if(++tries>30){done(false,L);return;}m.className='';m.textContent=RT;"
+                + "setTimeout(function ask(){var h=new XMLHttpRequest();h.open('GET','/have?batch='+batch+'&name='+E(file.name)+'&t='+Date.now());h.timeout=8000;"
+                + "h.onload=function(){var r;try{r=JSON.parse(h.responseText)}catch(e){r={}}next(r.have||0);};"
+                + "h.onerror=h.ontimeout=function(){if(++tries>30){done(false,L);return;}setTimeout(ask,Math.min(5000,500*tries));};h.send();},Math.min(5000,500*tries));}"
+                + "x.upload.onprogress=function(e){lastP=Date.now();if(e.lengthComputable){var k=Math.min(99,Math.floor((off+pos+e.loaded)*100/total));set(k);m.textContent=S+' '+k+'%. '+K;}};"
+                + "x.onload=function(){clearInterval(wd);var r;try{r=JSON.parse(x.responseText)}catch(e){r={ok:false,msg:C}}"
+                + "if(!r.ok){if(r.retry){again();return;}done(false,r.msg||C);return;}tries=0;off+=file.size;i++;"
+                + "if(!last){next(0);return;}if(r.pending){m.className='';m.textContent=r.msg||I;b.classList.add('wait');poll();}else done(true,r.msg);};"
+                + "x.onerror=x.ontimeout=x.onabort=again;x.send(pos?file.slice(pos):file);})(0);}"
                 + "f.onchange=function(){sendAll([].slice.call(this.files));this.value='';};"
                 + "pk.onkeydown=function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();if(!busy)f.click();}};"
                 + "pk.onclick=function(e){if(busy)e.preventDefault();};"

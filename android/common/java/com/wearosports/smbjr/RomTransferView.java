@@ -140,6 +140,7 @@ public class RomTransferView extends View {
             @Override public void onStatus(String msg) { setInfo(msg); }
             @Override public void onHotspot(String s, String pass, boolean[][] q) { setHotspot(s, q); }
             @Override public void onHotspotOff() { clearHotspot(); }
+            @Override public void onServerLost() { setQrCode(null, null); }
             @Override public void onFileReceived(File file) {
                 setStatus(okText(), OK);
                 if (onReceived != null) onReceived.onReceived(file);
