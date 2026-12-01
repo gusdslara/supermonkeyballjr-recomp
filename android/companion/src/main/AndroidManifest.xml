@@ -20,6 +20,9 @@
         android:usesCleartextTraffic="true"
         android:allowBackup="false">
 
+        <!-- Atualização automática e avisos (gl-updater, apps.gustavolara.pro). -->
+        <meta-data android:name="pro.gustavolara.apps.APP_ID" android:value="supermonkeyballjr-recomp-companion" />
+
         <service
             android:name="com.wearosports.smbjr.companion.SendKeepAlive"
             android:exported="false"

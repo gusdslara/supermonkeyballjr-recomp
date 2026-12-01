@@ -17,3 +17,4 @@ rootProject.name = "smbjr-wearos"
 include ':wear'
 include ':app'
 include ':companion'
+include ':gl-updater'

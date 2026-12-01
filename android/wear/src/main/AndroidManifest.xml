@@ -32,6 +32,9 @@
         android:hardwareAccelerated="true"
         android:allowBackup="true">
 
+        <!-- Atualização automática e avisos (gl-updater, apps.gustavolara.pro). -->
+        <meta-data android:name="pro.gustavolara.apps.APP_ID" android:value="supermonkeyballjr-recomp" />
+
         <meta-data android:name="com.google.android.wearable.standalone" android:value="true" />
 
         <service

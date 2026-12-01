@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(smbjr VERSION 1.0.1 LANGUAGES C)
+project(smbjr VERSION 1.0.2 LANGUAGES C)
 if(WIN32)
 	enable_language(RC)
 endif()

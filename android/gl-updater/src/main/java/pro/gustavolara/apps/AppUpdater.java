@@ -1,0 +1,663 @@
+package pro.gustavolara.apps;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.Application;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.job.JobInfo;
+import android.app.job.JobScheduler;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.util.Log;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.lang.ref.WeakReference;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Atualizador automático dos apps do Gustavo, servido por https://apps.gustavolara.pro.
+ *
+ * <p>Ao abrir o app (e a cada ~1 h em segundo plano, via JobScheduler) consulta
+ * {@code /v1/<appId>/<canal>.json}; se houver versionCode maior, baixa o APK, confere SHA-256,
+ * pacote e certificado de assinatura e instala pelo PackageInstaller. No Android 12+ a
+ * atualização acontece sem diálogo quando o app é o instalador de registro; senão o Android
+ * mostra a confirmação (na tela, se o app estiver aberto, ou por notificação).
+ *
+ * <p>Também faz "push" por polling: lê um feed JSON e notifica itens novos (jogos novos,
+ * novidades). Funciona com o app fechado, sem Firebase.
+ *
+ * <p>Configuração (meta-data no AndroidManifest do app, todas opcionais):
+ * <ul>
+ *   <li>{@code pro.gustavolara.apps.APP_ID}: id no servidor (padrão: applicationId).</li>
+ *   <li>{@code pro.gustavolara.apps.BASE_URL}: padrão https://apps.gustavolara.pro.</li>
+ *   <li>{@code pro.gustavolara.apps.FEED_URL}: feed de avisos (padrão {@code /v1/<appId>/feed.json});
+ *       "none" desliga.</li>
+ *   <li>{@code pro.gustavolara.apps.NOTIFICATION_ICON}: drawable monocromático para as notificações.</li>
+ *   <li>{@code pro.gustavolara.apps.ENABLED}: false desliga tudo.</li>
+ *   <li>{@code pro.gustavolara.apps.DEBUG_BUILDS}: false desliga em builds debuggable (padrão: ligado).</li>
+ * </ul>
+ */
+public final class AppUpdater {
+    static final String TAG = "gl-updater";
+    public static final String DEFAULT_BASE = "https://apps.gustavolara.pro";
+    static final String PREFS = "gl_updater";
+    static final String CH_UPDATES = "gl_updates";
+    static final String CH_NEWS = "gl_news";
+    static final int JOB_ID = 0x61707073; // "apps"
+    static final int NOTIF_UPDATE = 0x6170;
+    static final int NOTIF_NEWS = 0x6171;
+    static final long OPEN_THROTTLE_MS = 10 * 60 * 1000L;
+    static final long PERMISSION_NAG_MS = 3 * 24 * 60 * 60 * 1000L;
+
+    private static final AtomicBoolean busy = new AtomicBoolean(false);
+    private static volatile boolean initialized;
+    private static WeakReference<Activity> foreground = new WeakReference<>(null);
+    private static int started;
+    private static final Handler main = new Handler(Looper.getMainLooper());
+
+    private AppUpdater() {}
+
+    /** Chamado pelo UpdaterInitProvider. Pode ser chamado de novo sem efeito. */
+    public static synchronized void init(Context context) {
+        if (initialized) return;
+        final Context app = context.getApplicationContext();
+        if (!isEnabled(app)) return;
+        initialized = true;
+        createChannels(app);
+        schedule(app);
+        if (app instanceof Application) {
+            ((Application) app).registerActivityLifecycleCallbacks(new Lifecycle());
+        }
+    }
+
+    /** Força uma verificação agora (ex.: botão "Procurar atualização"). */
+    public static void checkNow(Context context) {
+        final Context app = context.getApplicationContext();
+        new Thread(() -> runCheck(app, true), "gl-updater").start();
+    }
+
+    // ------------------------------------------------------------------ config
+
+    static Bundle meta(Context c) {
+        try {
+            ApplicationInfo ai = c.getPackageManager().getApplicationInfo(c.getPackageName(), PackageManager.GET_META_DATA);
+            return ai.metaData != null ? ai.metaData : new Bundle();
+        } catch (Exception e) {
+            return new Bundle();
+        }
+    }
+
+    static boolean isEnabled(Context c) {
+        Bundle m = meta(c);
+        if (!m.getBoolean("pro.gustavolara.apps.ENABLED", true)) return false;
+        // Ligado também em builds debug (vários apps são distribuídos assim). Uma build de desenvolvimento
+        // com outra assinatura ou sufixo (.debug/.staging) nunca é trocada: pacote e certificado são conferidos.
+        boolean debuggable = (c.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        return !debuggable || m.getBoolean("pro.gustavolara.apps.DEBUG_BUILDS", true);
+    }
+
+    static String appId(Context c) {
+        String id = meta(c).getString("pro.gustavolara.apps.APP_ID");
+        return id != null && !id.trim().isEmpty() ? id.trim() : c.getPackageName();
+    }
+
+    static String baseUrl(Context c) {
+        String b = meta(c).getString("pro.gustavolara.apps.BASE_URL");
+        b = b != null && !b.trim().isEmpty() ? b.trim() : DEFAULT_BASE;
+        return b.endsWith("/") ? b.substring(0, b.length() - 1) : b;
+    }
+
+    static String feedUrl(Context c) {
+        String f = meta(c).getString("pro.gustavolara.apps.FEED_URL");
+        if (f != null && f.trim().equalsIgnoreCase("none")) return null;
+        if (f != null && !f.trim().isEmpty()) return f.trim();
+        return baseUrl(c) + "/v1/" + appId(c) + "/feed.json";
+    }
+
+    /** Plataforma do aparelho, para o canal e para filtrar o feed. */
+    static String platform(Context c) {
+        PackageManager pm = c.getPackageManager();
+        if (pm.hasSystemFeature(PackageManager.FEATURE_WATCH)) return "wearos";
+        if (Build.VERSION.SDK_INT >= 21 && pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)) return "androidtv";
+        return "android";
+    }
+
+    static int smallIcon(Context c, boolean update) {
+        int res = meta(c).getInt("pro.gustavolara.apps.NOTIFICATION_ICON", 0);
+        if (res != 0) return res;
+        return update ? android.R.drawable.stat_sys_download_done : android.R.drawable.ic_dialog_info;
+    }
+
+    static SharedPreferences prefs(Context c) {
+        return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    static String appLabel(Context c) {
+        try {
+            return c.getPackageManager().getApplicationLabel(c.getApplicationInfo()).toString();
+        } catch (Exception e) {
+            return "App";
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    static long installedVersionCode(Context c) {
+        try {
+            PackageInfo pi = c.getPackageManager().getPackageInfo(c.getPackageName(), 0);
+            return Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode;
+        } catch (Exception e) {
+            return Long.MAX_VALUE;
+        }
+    }
+
+    // ------------------------------------------------------------------ agenda
+
+    static void schedule(Context c) {
+        try {
+            JobScheduler js = (JobScheduler) c.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+            if (js == null) return;
+            for (JobInfo j : js.getAllPendingJobs()) if (j.getId() == JOB_ID) return;
+            JobInfo.Builder b = new JobInfo.Builder(JOB_ID, new ComponentName(c, UpdateJobService.class))
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setPersisted(true);
+            if (Build.VERSION.SDK_INT >= 24) b.setPeriodic(60 * 60 * 1000L, 20 * 60 * 1000L);
+            else b.setPeriodic(60 * 60 * 1000L);
+            js.schedule(b.build());
+        } catch (Exception e) {
+            Log.w(TAG, "schedule failed", e);
+        }
+    }
+
+    // ------------------------------------------------------------------ verificação
+
+    /** Faz o ciclo completo (feed + atualização). Roda fora da main thread. */
+    static void runCheck(Context c, boolean interactive) {
+        if (!busy.compareAndSet(false, true)) return;
+        try {
+            try {
+                checkFeed(c);
+            } catch (Exception e) {
+                Log.i(TAG, "feed: " + e.getMessage());
+            }
+            try {
+                checkUpdate(c, interactive);
+            } catch (Exception e) {
+                Log.i(TAG, "update: " + e.getMessage());
+            }
+        } finally {
+            busy.set(false);
+        }
+    }
+
+    static void checkUpdate(Context c, boolean interactive) throws Exception {
+        String base = baseUrl(c) + "/v1/" + appId(c) + "/";
+        String plat = platform(c);
+        JSONObject m = null;
+        if (!plat.equals("android")) m = getJson(base + plat + ".json");
+        if (m == null) m = getJson(base + "android.json");
+        if (m == null) return;
+
+        long remote = m.optLong("versionCode", 0);
+        long local = installedVersionCode(c);
+        SharedPreferences p = prefs(c);
+        if (remote <= local) {
+            cleanup(c);
+            return;
+        }
+        if (p.getLong("bad_vc", -1) == remote) return; // APK incompatível (outra assinatura/pacote): não insiste
+        if (m.optInt("minSdk", 0) > Build.VERSION.SDK_INT) return;
+        String pkg = m.optString("package", "");
+        if (!pkg.isEmpty() && !pkg.equals(c.getPackageName())) return; // ex.: build .debug/.staging de outro pacote
+
+        JSONObject apk = pickApk(m);
+        if (apk == null) return;
+        String url = resolve(baseUrl(c), apk.optString("url"));
+        String sha = apk.optString("sha256", "").toLowerCase(Locale.ROOT);
+        String name = m.optString("versionName", String.valueOf(remote));
+
+        File dir = new File(c.getCacheDir(), "gl-updater");
+        if (!dir.isDirectory() && !dir.mkdirs()) return;
+        File done = new File(dir, remote + ".apk");
+        if (!done.isFile() || !sha.equals(sha256(done))) {
+            File part = new File(dir, remote + ".apk.part");
+            download(url, part);
+            if (!sha.isEmpty() && !sha.equals(sha256(part))) {
+                part.delete();
+                throw new IOException("sha256 diferente do manifesto");
+            }
+            if (!part.renameTo(done)) throw new IOException("rename");
+        }
+        if (!sameApp(c, done)) {
+            p.edit().putLong("bad_vc", remote).apply();
+            done.delete();
+            Log.w(TAG, "APK " + remote + " não é deste app/assinatura; ignorado");
+            return;
+        }
+        p.edit().putString("pending_name", name).putString("pending_notes", m.optString("notes", "")).apply();
+
+        if (Build.VERSION.SDK_INT >= 26 && !c.getPackageManager().canRequestPackageInstalls()) {
+            askInstallPermission(c, name);
+            return;
+        }
+        install(c, done, name);
+    }
+
+    static JSONObject pickApk(JSONObject m) {
+        JSONArray apks = m.optJSONArray("apks");
+        if (apks != null && apks.length() > 0) {
+            List<String> abis = Build.VERSION.SDK_INT >= 21 ? Arrays.asList(Build.SUPPORTED_ABIS) : new ArrayList<String>();
+            JSONObject universal = null;
+            for (String abi : abis) {
+                for (int i = 0; i < apks.length(); i++) {
+                    JSONObject a = apks.optJSONObject(i);
+                    if (a == null) continue;
+                    String x = a.optString("abi", "universal");
+                    if (x.equals(abi)) return a;
+                    if (x.equals("universal") || x.isEmpty()) universal = a;
+                }
+            }
+            if (universal != null) return universal;
+            return apks.optJSONObject(0);
+        }
+        return m.has("url") ? m : null;
+    }
+
+    static String resolve(String base, String url) {
+        if (url.startsWith("http://") || url.startsWith("https://")) return url;
+        return base + (url.startsWith("/") ? "" : "/") + url;
+    }
+
+    /** Mesmo pacote e mesma assinatura do app instalado. */
+    @SuppressWarnings("deprecation")
+    static boolean sameApp(Context c, File apk) {
+        try {
+            PackageManager pm = c.getPackageManager();
+            int flags = Build.VERSION.SDK_INT >= 28 ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
+            PackageInfo archive = pm.getPackageArchiveInfo(apk.getAbsolutePath(), flags);
+            PackageInfo installed = pm.getPackageInfo(c.getPackageName(), flags);
+            if (archive == null || !c.getPackageName().equals(archive.packageName)) return false;
+            return signers(archive).equals(signers(installed)) || signers(archive).isEmpty();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    static Set<String> signers(PackageInfo pi) throws Exception {
+        Signature[] sigs;
+        if (Build.VERSION.SDK_INT >= 28 && pi.signingInfo != null) {
+            sigs = pi.signingInfo.hasMultipleSigners() ? pi.signingInfo.getApkContentsSigners() : pi.signingInfo.getSigningCertificateHistory();
+            if (!pi.signingInfo.hasMultipleSigners() && sigs != null && sigs.length > 0) sigs = new Signature[]{sigs[sigs.length - 1]};
+        } else {
+            sigs = pi.signatures;
+        }
+        Set<String> out = new HashSet<>();
+        if (sigs != null) for (Signature s : sigs) out.add(hex(MessageDigest.getInstance("SHA-256").digest(s.toByteArray())));
+        return out;
+    }
+
+    static void cleanup(Context c) {
+        File dir = new File(c.getCacheDir(), "gl-updater");
+        File[] files = dir.listFiles();
+        if (files != null) for (File f : files) f.delete();
+    }
+
+    // ------------------------------------------------------------------ instalação
+
+    static void install(Context c, File apk, String versionName) throws IOException {
+        PackageInstaller pi = c.getPackageManager().getPackageInstaller();
+        PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        params.setAppPackageName(c.getPackageName());
+        params.setSize(apk.length());
+        if (Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+        if (Build.VERSION.SDK_INT >= 33) params.setPackageSource(PackageInstaller.PACKAGE_SOURCE_DOWNLOADED_FILE);
+        if (Build.VERSION.SDK_INT >= 34) {
+            try {
+                params.setRequestUpdateOwnership(true);
+            } catch (Throwable ignored) {
+                // sem a permissão: segue sem pedir a posse da atualização
+            }
+        }
+        int id = pi.createSession(params);
+        try (PackageInstaller.Session s = pi.openSession(id)) {
+            try (InputStream in = new FileInputStream(apk); OutputStream out = s.openWrite("base.apk", 0, apk.length())) {
+                copy(in, out);
+                s.fsync(out);
+            }
+            Intent i = new Intent(c, UpdateReceiver.class).setAction(UpdateReceiver.ACTION_STATUS).putExtra("version", versionName);
+            int fl = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
+            PendingIntent pend = PendingIntent.getBroadcast(c, id, i, fl);
+            s.commit(pend.getIntentSender());
+            Log.i(TAG, "instalando " + versionName);
+        }
+    }
+
+    /** Sem permissão de "instalar apps desconhecidos": pede na tela (app aberto) ou por notificação. */
+    static void askInstallPermission(final Context c, final String versionName) {
+        SharedPreferences p = prefs(c);
+        long now = System.currentTimeMillis();
+        final Intent settings = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + c.getPackageName()));
+        final Activity a = foreground.get();
+        if (a != null && !a.isFinishing() && now - p.getLong("perm_asked", 0) > PERMISSION_NAG_MS) {
+            p.edit().putLong("perm_asked", now).apply();
+            main.post(() -> {
+                try {
+                    new AlertDialog.Builder(a)
+                            .setTitle("Atualização " + versionName + " pronta")
+                            .setMessage("Para o " + appLabel(c) + " se atualizar sozinho, permita que ele instale atualizações. Você só faz isso uma vez.")
+                            .setPositiveButton("Permitir", (d, w) -> {
+                                try {
+                                    a.startActivity(settings);
+                                } catch (Exception ignored) {
+                                    // aparelho sem essa tela (alguns Wear OS): a notificação continua valendo
+                                }
+                            })
+                            .setNegativeButton("Agora não", null)
+                            .show();
+                } catch (Exception e) {
+                    Log.w(TAG, "dialog", e);
+                }
+            });
+            return;
+        }
+        notify(c, NOTIF_UPDATE, CH_UPDATES, true,
+                appLabel(c) + " " + versionName + " disponível",
+                "Toque para permitir que o app se atualize sozinho.",
+                PendingIntent.getActivity(c, 1, settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+    }
+
+    /** Volta do PackageInstaller quando o Android exige confirmação do usuário. */
+    static void onPendingUserAction(Context c, Intent confirm, String versionName) {
+        if (confirm == null) return;
+        Activity a = foreground.get();
+        if (a != null && !a.isFinishing()) {
+            try {
+                a.startActivity(confirm);
+                return;
+            } catch (Exception ignored) {
+                // cai para a notificação
+            }
+        }
+        confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        notify(c, NOTIF_UPDATE, CH_UPDATES, true,
+                appLabel(c) + " " + versionName + " pronto para instalar",
+                "Toque para atualizar.",
+                PendingIntent.getActivity(c, 2, confirm, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+    }
+
+    // ------------------------------------------------------------------ feed (push por polling)
+
+    static void checkFeed(Context c) throws Exception {
+        String url = feedUrl(c);
+        if (url == null) return;
+        JSONObject j = getJson(url);
+        if (j == null) return;
+        JSONArray items = j.optJSONArray("items");
+        if (items == null) return;
+        String plat = platform(c);
+        SharedPreferences p = prefs(c);
+        String key = "feed_last_" + Integer.toHexString(url.hashCode());
+        long last = p.getLong(key, -1);
+        long max = Math.max(j.optLong("latestId", 0), last);
+        List<JSONObject> fresh = new ArrayList<>();
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject it = items.optJSONObject(i);
+            if (it == null) continue;
+            long id = it.optLong("id", 0);
+            max = Math.max(max, id);
+            if (last < 0 || id <= last) continue;
+            if (!forPlatform(it, plat)) continue;
+            fresh.add(it);
+        }
+        p.edit().putLong(key, max).apply();
+        if (last < 0 || fresh.isEmpty()) return; // primeira execução começa "em dia"
+
+        String label = appLabel(c);
+        String title;
+        String body;
+        String link = null;
+        if (fresh.size() == 1) {
+            JSONObject it = fresh.get(0);
+            title = itemTitle(it, label);
+            body = itemBody(it);
+            link = it.optString("url", null);
+        } else {
+            title = fresh.size() + " novidades no " + label;
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < fresh.size() && i < 4; i++) {
+                if (i > 0) sb.append(", ");
+                JSONObject it = fresh.get(i);
+                sb.append(firstNonEmpty(it, "game", "name", "title"));
+            }
+            if (fresh.size() > 4) sb.append(" e mais ").append(fresh.size() - 4);
+            body = sb.toString();
+        }
+        Intent open;
+        if (link != null && !link.isEmpty() && !link.equals("null")) {
+            open = new Intent(Intent.ACTION_VIEW, Uri.parse(resolve(baseUrl(c), link)));
+        } else {
+            open = c.getPackageManager().getLaunchIntentForPackage(c.getPackageName());
+            if (open == null) open = new Intent();
+        }
+        open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        notify(c, NOTIF_NEWS + (int) (max % 1000), CH_NEWS, false, title, body,
+                PendingIntent.getActivity(c, 3, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+    }
+
+    static boolean forPlatform(JSONObject it, String plat) {
+        JSONArray ps = it.optJSONArray("platforms");
+        if (ps == null || ps.length() == 0) return true;
+        for (int i = 0; i < ps.length(); i++) {
+            String x = ps.optString(i);
+            if (x.equals(plat) || x.equals("all")) return true;
+            if (x.equals("android") && !plat.equals("wearos")) return true; // TV usa os builds Android
+        }
+        return false;
+    }
+
+    static String firstNonEmpty(JSONObject o, String... keys) {
+        for (String k : keys) {
+            String v = o.optString(k, "");
+            if (!v.isEmpty() && !v.equals("null")) return v;
+        }
+        return "";
+    }
+
+    static String itemTitle(JSONObject it, String label) {
+        String t = firstNonEmpty(it, "title");
+        if (!t.isEmpty()) return t;
+        String game = firstNonEmpty(it, "game", "name");
+        return game.isEmpty() ? "Novidade no " + label : "Jogo novo: " + game;
+    }
+
+    static String itemBody(JSONObject it) {
+        String b = firstNonEmpty(it, "body", "description", "summary");
+        if (!b.isEmpty()) return b;
+        String console = firstNonEmpty(it, "console");
+        return console.isEmpty() || console.equals("Outros") ? "Toque para ver." : "Port de " + console + ". Toque para ver.";
+    }
+
+    // ------------------------------------------------------------------ notificações
+
+    static void createChannels(Context c) {
+        if (Build.VERSION.SDK_INT < 26) return;
+        NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        nm.createNotificationChannel(new NotificationChannel(CH_UPDATES, "Atualizações do app", NotificationManager.IMPORTANCE_LOW));
+        nm.createNotificationChannel(new NotificationChannel(CH_NEWS, "Novidades", NotificationManager.IMPORTANCE_DEFAULT));
+    }
+
+    @SuppressWarnings("deprecation")
+    static void notify(Context c, int id, String channel, boolean update, String title, String text, PendingIntent tap) {
+        try {
+            if (Build.VERSION.SDK_INT >= 33 && c.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) return;
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            createChannels(c);
+            Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(c, channel) : new Notification.Builder(c);
+            b.setSmallIcon(smallIcon(c, update))
+                    .setContentTitle(title)
+                    .setContentText(text)
+                    .setStyle(new Notification.BigTextStyle().bigText(text))
+                    .setAutoCancel(true)
+                    .setContentIntent(tap);
+            nm.notify(id, b.build());
+        } catch (Exception e) {
+            Log.w(TAG, "notify", e);
+        }
+    }
+
+    // ------------------------------------------------------------------ rede
+
+    static JSONObject getJson(String url) throws IOException {
+        HttpURLConnection h = open(url);
+        try {
+            int code = h.getResponseCode();
+            if (code == 404 || code == 204) return null;
+            if (code != 200) throw new IOException("HTTP " + code + " em " + url);
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            try (InputStream in = h.getInputStream()) {
+                copy(in, bo);
+            }
+            return new JSONObject(bo.toString("UTF-8"));
+        } catch (org.json.JSONException e) {
+            throw new IOException("JSON inválido em " + url);
+        } finally {
+            h.disconnect();
+        }
+    }
+
+    static void download(String url, File part) throws IOException {
+        long have = part.isFile() ? part.length() : 0;
+        HttpURLConnection h = open(url);
+        if (have > 0) h.setRequestProperty("Range", "bytes=" + have + "-");
+        h.setReadTimeout(60_000);
+        try {
+            int code = h.getResponseCode();
+            boolean append = code == 206 && have > 0;
+            if (code != 200 && code != 206) throw new IOException("HTTP " + code + " ao baixar");
+            try (InputStream in = h.getInputStream(); OutputStream out = new FileOutputStream(part, append)) {
+                copy(in, out);
+            }
+        } finally {
+            h.disconnect();
+        }
+    }
+
+    static HttpURLConnection open(String url) throws IOException {
+        HttpURLConnection h = (HttpURLConnection) new URL(url).openConnection();
+        h.setConnectTimeout(15_000);
+        h.setReadTimeout(20_000);
+        h.setInstanceFollowRedirects(true);
+        h.setUseCaches(false);
+        h.setRequestProperty("Cache-Control", "no-cache");
+        h.setRequestProperty("User-Agent", "gl-updater/1 (Android " + Build.VERSION.RELEASE + ")");
+        return h;
+    }
+
+    static void copy(InputStream in, OutputStream out) throws IOException {
+        byte[] buf = new byte[64 * 1024];
+        int n;
+        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+    }
+
+    static String sha256(File f) {
+        try (InputStream in = new FileInputStream(f)) {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            return hex(md.digest());
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    static String hex(byte[] b) {
+        StringBuilder sb = new StringBuilder(b.length * 2);
+        for (byte x : b) sb.append(String.format(Locale.ROOT, "%02x", x));
+        return sb.toString();
+    }
+
+    // ------------------------------------------------------------------ ciclo de vida
+
+    /** Checa ao abrir o app (primeira Activity visível), no máximo a cada 10 min. */
+    static final class Lifecycle implements Application.ActivityLifecycleCallbacks {
+        private long lastOpenCheck;
+
+        @Override public void onActivityStarted(Activity a) {
+            foreground = new WeakReference<>(a);
+            if (started++ == 0) {
+                long now = System.currentTimeMillis();
+                if (now - lastOpenCheck > OPEN_THROTTLE_MS) {
+                    lastOpenCheck = now;
+                    askNotificationPermission(a);
+                    checkNow(a);
+                }
+            }
+        }
+
+        @Override public void onActivityResumed(Activity a) { foreground = new WeakReference<>(a); }
+
+        @Override public void onActivityStopped(Activity a) {
+            if (started > 0) started--;
+            if (foreground.get() == a && started == 0) foreground = new WeakReference<>(null);
+        }
+
+        @Override public void onActivityDestroyed(Activity a) {
+            if (foreground.get() == a) foreground = new WeakReference<>(null);
+        }
+
+        @Override public void onActivityCreated(Activity a, Bundle b) {}
+        @Override public void onActivityPaused(Activity a) {}
+        @Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
+    }
+
+    /** Android 13+: pede POST_NOTIFICATIONS uma vez, se o app ainda não pediu. */
+    static void askNotificationPermission(Activity a) {
+        if (Build.VERSION.SDK_INT < 33) return;
+        if (a.checkSelfPermission("android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED) return;
+        SharedPreferences p = prefs(a);
+        if (p.getBoolean("notif_asked", false)) return;
+        p.edit().putBoolean("notif_asked", true).apply();
+        try {
+            a.requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 0x6170);
+        } catch (Exception ignored) {
+            // Activity sem suporte: o app pede por conta própria
+        }
+    }
+}

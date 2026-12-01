@@ -17,6 +17,9 @@
         android:hardwareAccelerated="true"
         android:allowBackup="true">
 
+        <!-- Atualização automática e avisos (gl-updater, apps.gustavolara.pro). -->
+        <meta-data android:name="pro.gustavolara.apps.APP_ID" android:value="supermonkeyballjr-recomp" />
+
         <activity
             android:name="com.wearosports.smbjr.LauncherActivity"
             android:theme="@style/SmbLauncherTheme"

@@ -54,8 +54,8 @@ ext.smbSigning = { android ->
         }
     }
 }
-ext.smbVersionCode = 101
-ext.smbVersionName = "1.0.1"
+ext.smbVersionCode = 102
+ext.smbVersionName = "1.0.2"
 if (ext.recompRom) {
     logger.lifecycle("smbjr: static recompilation from ${ext.recompRom}")
 }

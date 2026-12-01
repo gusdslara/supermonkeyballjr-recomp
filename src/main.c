@@ -9,6 +9,12 @@
 #include "view.h"
 #include "hud.h"
 
+/* Atualização automática do desktop por apps.gustavolara.pro (apps-hub/desktop/gl_updater.h). */
+#define GL_UPDATER_IMPLEMENTATION
+#include "gl_updater.h"
+
+#define SMBJR_VERSION "1.0.2"
+
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #endif
@@ -208,7 +214,8 @@ static void import_from_documents(void) {
 #endif
 
 SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
-	SDL_SetAppMetadata("Super Recomp Ball Jr.", "1.0.1", "com.wearosports.smbjr");
+	SDL_SetAppMetadata("Super Recomp Ball Jr.", SMBJR_VERSION, "com.wearosports.smbjr");
+	gl_updater_start("supermonkeyballjr-recomp", SMBJR_VERSION); /* Windows/Linux; no-op no resto */
 	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
 	SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "1");  // mouse simulates a finger on desktop
 	SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
