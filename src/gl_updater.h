@@ -21,6 +21,8 @@
 extern "C" {
 #endif
 void gl_updater_start(const char *app_id, const char *current_version);
+/* Igual, mas a raiz do pacote fica `levels_up` pastas acima do executável (ex.: 1 para pacote/bin/app). */
+void gl_updater_start_up(const char *app_id, const char *current_version, int levels_up);
 #ifdef __cplusplus
 }
 #endif
@@ -62,9 +64,14 @@ static const char *gl_updater_sh =
     "JSON=$(curl -fsSL --max-time 20 -H 'Cache-Control: no-cache' \"$BASE/v1/$APP/desktop.json\") || exit 0\n"
     "VER=$(printf '%s\\n' \"$JSON\" | sed -n 's/^  \"version\": *\"\\([^\"]*\\)\".*/\\1/p' | head -n1)\n"
     "[ -n \"$VER\" ] || exit 0\n"
-    "# só segue se VER > CUR (ordem de versão do sort -V)\n"
-    "[ \"$VER\" = \"$CUR\" ] && exit 0\n"
-    "[ \"$(printf '%s\\n%s\\n' \"$CUR\" \"$VER\" | sort -V | tail -n1)\" = \"$VER\" ] || exit 0\n"
+    "# só segue se VER > CUR: X.Y.Z numérico, versão final > pré-release (1.0.0 > 1.0.0-beta.7), depois os números do sufixo\n"
+    "vkey() {\n"
+    "  printf '%s\\n' \"$1\" | awk '{ v = $0; sub(/^v/, \"\", v); i = index(v, \"-\"); pre = \"\"; if (i) { pre = substr(v, i + 1); v = substr(v, 1, i - 1) }\n"
+    "    n = split(v, b, \".\"); out = \"k\"; for (j = 1; j <= 3; j++) out = out sprintf(\"%06d\", (j <= n ? b[j] : 0))\n"
+    "    if (pre == \"\") out = out \"1\"; else { out = out \"0\"; m = split(pre, c, /[^0-9]+/); for (j = 1; j <= m; j++) if (c[j] != \"\") out = out sprintf(\"%06d\", c[j]) }\n"
+    "    print out }'\n"
+    "}\n"
+    "awk -v a=\"$(vkey \"$VER\")\" -v b=\"$(vkey \"$CUR\")\" 'BEGIN { exit !(a > b) }' || exit 0\n"
     "\n"
     "BLOCK=$(printf '%s\\n' \"$JSON\" | awk -v t=\"\\\"$TARGET\\\": {\" 'index($0,t){f=1;next} f&&/^    }/{exit} f{print}')\n"
     "URL=$(printf '%s\\n' \"$BLOCK\" | sed -n 's/.*\"url\": *\"\\([^\"]*\\)\".*/\\1/p' | head -n1)\n"
@@ -131,8 +138,16 @@ static const char *gl_updater_ps1 =
     "\n"
     "  $m = Invoke-RestMethod -UseBasicParsing -TimeoutSec 20 -Headers @{ 'Cache-Control' = 'no-cache' } \"$Base/v1/$App/desktop.json\"\n"
     "  $ver = [string]$m.version\n"
-    "  function Norm($v) { $p = ($v -replace '^v', '' -split '[-+]')[0].Split('.'); while ($p.Count -lt 4) { $p += '0' }; [version]($p[0..3] -join '.') }\n"
-    "  if (-not $ver -or (Norm $ver) -le (Norm $Cur)) { exit 0 }\n"
+    "  # X.Y.Z numérico, versão final > pré-release (1.0.0 > 1.0.0-beta.7), depois os números do sufixo\n"
+    "  function VKey($v) {\n"
+    "    $v = $v -replace '^v', ''; $i = $v.IndexOf('-'); $pre = ''\n"
+    "    if ($i -ge 0) { $pre = $v.Substring($i + 1); $v = $v.Substring(0, $i) }\n"
+    "    $b = $v.Split('.'); $k = 'k'\n"
+    "    for ($j = 0; $j -lt 3; $j++) { $n = 0; if ($j -lt $b.Count) { [void][int]::TryParse($b[$j], [ref]$n) }; $k += '{0:D6}' -f $n }\n"
+    "    if ($pre -eq '') { $k += '1' } else { $k += '0'; foreach ($d in [regex]::Matches($pre, '\\d+')) { $k += '{0:D6}' -f [int]$d.Value } }\n"
+    "    return $k\n"
+    "  }\n"
+    "  if (-not $ver -or [string]::CompareOrdinal((VKey $ver), (VKey $Cur)) -le 0) { exit 0 }\n"
     "  $f = $m.files.$Target\n"
     "  if (-not $f -or -not $f.url -or -not $f.sha256) { exit 0 }\n"
     "  $name = if ($f.name) { $f.name } else { Split-Path $f.url -Leaf }\n"
@@ -143,8 +158,14 @@ static const char *gl_updater_ps1 =
     "    Move-Item -Force \"$file.part\" $file\n"
     "  }\n"
     "\n"
+    "  function WaitApp {\n"
+    "    if ([int]$ProcId -gt 0) { try { Wait-Process -Id $ProcId -ErrorAction SilentlyContinue } catch {}; return }\n"
+    "    # Sem PID (ex.: Lua/LÖVE): espera fechar todo processo que roda de dentro da pasta do app\n"
+    "    $full = (Resolve-Path $Root).Path\n"
+    "    while (@(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($full, [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0) { Start-Sleep -Seconds 2 }\n"
+    "  }\n"
     "  if ($name -match '\\.(exe|msi)$') {\n"
-    "    try { Wait-Process -Id $ProcId -ErrorAction SilentlyContinue } catch {}\n"
+    "    WaitApp\n"
     "    if ($name -match '\\.msi$') { Start-Process msiexec -ArgumentList \"/i `\"$file`\" /qn\" -Wait }\n"
     "    else { Start-Process $file -ArgumentList '/S' -Wait }\n"
     "    Remove-Item -Force $file\n"
@@ -157,7 +178,7 @@ static const char *gl_updater_ps1 =
     "  $src = $stage\n"
     "  $top = @(Get-ChildItem $stage)\n"
     "  if ($top.Count -eq 1 -and $top[0].PSIsContainer) { $src = $top[0].FullName }\n"
-    "  try { Wait-Process -Id $ProcId -ErrorAction SilentlyContinue } catch {}\n"
+    "  WaitApp\n"
     "  Start-Sleep -Seconds 1\n"
     "  Copy-Item -Recurse -Force (Join-Path $src '*') $Root\n"
     "  Remove-Item -Recurse -Force $stage, $file\n"
@@ -172,7 +193,14 @@ static const char *gl_updater_base(void) {
 #endif
 
 #if defined(_WIN32)
-void gl_updater_start(const char *app_id, const char *current_version) {
+#if defined(_WIN64)
+#define GL_UPDATER_WIN_TARGET "windows-x86_64"
+#elif defined(_M_ARM64)
+#define GL_UPDATER_WIN_TARGET "windows-aarch64"
+#else
+#define GL_UPDATER_WIN_TARGET "windows-x86"
+#endif
+void gl_updater_start_up(const char *app_id, const char *current_version, int levels_up) {
     const char *off = getenv("GL_UPDATER");
     char tmp[MAX_PATH], script[2 * MAX_PATH], exe[MAX_PATH], dir[MAX_PATH], cmd[8 * MAX_PATH];
     FILE *f;
@@ -190,10 +218,11 @@ void gl_updater_start(const char *app_id, const char *current_version) {
     strcpy(dir, exe);
     slash = strrchr(dir, '\\');
     if (slash) *slash = 0;
+    while (levels_up-- > 0 && (slash = strrchr(dir, '\\')) != NULL) *slash = 0;
     snprintf(cmd, sizeof cmd,
              "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"%s\" "
-             "\"%s\" \"%s\" \"%s\" \"windows-x86_64\" \"%s\" %lu",
-             script, gl_updater_base(), app_id, current_version, dir, (unsigned long)GetCurrentProcessId());
+             "\"%s\" \"%s\" \"%s\" \"%s\" \"%s\" %lu",
+             script, gl_updater_base(), app_id, current_version, GL_UPDATER_WIN_TARGET, dir, (unsigned long)GetCurrentProcessId());
     memset(&si, 0, sizeof si);
     si.cb = sizeof si;
     si.dwFlags = STARTF_USESHOWWINDOW;
@@ -203,8 +232,11 @@ void gl_updater_start(const char *app_id, const char *current_version) {
         CloseHandle(pi.hProcess);
     }
 }
-#elif defined(__linux__) && !defined(__ANDROID__)
 void gl_updater_start(const char *app_id, const char *current_version) {
+    gl_updater_start_up(app_id, current_version, 0);
+}
+#elif defined(__linux__) && !defined(__ANDROID__)
+void gl_updater_start_up(const char *app_id, const char *current_version, int levels_up) {
     const char *off = getenv("GL_UPDATER");
     const char *appimage = getenv("APPIMAGE");
     const char *rt = getenv("XDG_RUNTIME_DIR");
@@ -216,6 +248,8 @@ void gl_updater_start(const char *app_id, const char *current_version) {
     if (getenv("FLATPAK_ID")) return; /* Flatpak se atualiza pelo próprio flatpak */
 #if defined(__aarch64__)
     target = "linux-aarch64";
+#elif defined(__i386__)
+    target = "linux-x86";
 #else
     target = "linux-x86_64";
 #endif
@@ -231,6 +265,7 @@ void gl_updater_start(const char *app_id, const char *current_version) {
         root[n] = 0;
         slash = strrchr(root, '/');
         if (slash) *slash = 0;
+        while (levels_up-- > 0 && (slash = strrchr(root, '/')) != NULL && slash != root) *slash = 0;
         if (access(root, W_OK) != 0) return; /* instalado pelo sistema (/usr): quem atualiza é o pacote */
     }
     snprintf(script, sizeof script, "%s/gl-update-%s.sh", (rt && *rt) ? rt : "/tmp", app_id);
@@ -252,7 +287,15 @@ void gl_updater_start(const char *app_id, const char *current_version) {
         waitpid(child, NULL, 0);
     }
 }
+void gl_updater_start(const char *app_id, const char *current_version) {
+    gl_updater_start_up(app_id, current_version, 0);
+}
 #else
+void gl_updater_start_up(const char *app_id, const char *current_version, int levels_up) {
+    (void)app_id;
+    (void)current_version;
+    (void)levels_up;
+}
 void gl_updater_start(const char *app_id, const char *current_version) {
     (void)app_id;
     (void)current_version;
