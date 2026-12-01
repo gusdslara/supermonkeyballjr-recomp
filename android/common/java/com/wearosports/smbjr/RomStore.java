@@ -44,6 +44,8 @@ public final class RomStore {
     }
 
     public static void deleteDropped(Context c) {
+        // Leftover of an import killed midway (process death skips importFrom's cleanup).
+        new File(c.getFilesDir(), "rom.tmp").delete();
         File[] files = dropDir(c).listFiles();
         if (files == null) return;
         for (File f : files) {
@@ -55,28 +57,31 @@ public final class RomStore {
     /** Returns null on success, or a human readable warning/error. */
     public static String importFrom(Context c, InputStream in) throws IOException {
         File tmp = new File(c.getFilesDir(), "rom.tmp");
-        try (OutputStream out = new FileOutputStream(tmp)) {
-            byte[] buf = new byte[64 * 1024];
-            int n;
-            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        // rom.tmp never outlives this call: a copy that fails midway (or a rejected file) is deleted.
+        try {
+            try (OutputStream out = new FileOutputStream(tmp)) {
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            } finally {
+                in.close();
+            }
+            String header = readHeader(tmp);
+            if (header == null) {
+                return "Arquivo invalido (nao e uma ROM de GBA). Se for .zip, descompacte antes.";
+            }
+            // The native shell only plays Super Monkey Ball Jr. (any region): refuse other games and
+            // keep the current ROM untouched.
+            if (!isSmbJr(header)) {
+                return "ROM de outro jogo (" + header + "). Escolha Super Monkey Ball Jr.";
+            }
+            File dst = romFile(c);
+            dst.delete();
+            if (!tmp.renameTo(dst)) throw new IOException("rename failed");
+            return null;
         } finally {
-            in.close();
+            if (tmp.exists()) tmp.delete();
         }
-        String header = readHeader(tmp);
-        if (header == null) {
-            tmp.delete();
-            return "Arquivo invalido (nao e uma ROM de GBA). Se for .zip, descompacte antes.";
-        }
-        // The native shell only plays Super Monkey Ball Jr. (any region): refuse other games and
-        // keep the current ROM untouched.
-        if (!isSmbJr(header)) {
-            tmp.delete();
-            return "ROM de outro jogo (" + header + "). Escolha Super Monkey Ball Jr.";
-        }
-        File dst = romFile(c);
-        dst.delete();
-        if (!tmp.renameTo(dst)) throw new IOException("rename failed");
-        return null;
     }
 
     public static String importFrom(Context c, Uri uri) throws IOException {
