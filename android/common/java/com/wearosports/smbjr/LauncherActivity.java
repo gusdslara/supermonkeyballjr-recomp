@@ -23,7 +23,8 @@ import java.util.List;
 
 /**
  * Entry point. Makes sure the user's ROM is imported before the SDL game activity starts.
- * Phone: system file picker. Watch (no picker on Wear OS): adb push into the app folder.
+ * Phone: system file picker (buildUi). Watch (no picker on Wear OS): transfer screen with Wi-Fi QR,
+ * the watch's own network or the companion phone app (showTransfer).
  */
 public class LauncherActivity extends Activity {
     private static final int REQ_PICK = 4242;
@@ -128,31 +129,28 @@ public class LauncherActivity extends Activity {
         return btn;
     }
 
+    /** Phone only: the watch always uses showTransfer(). */
     private void buildUi() {
-        boolean watch = isWatch(this);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setGravity(Gravity.CENTER_HORIZONTAL);
-        int pad = watch ? dp(28) : dp(24);
+        int pad = dp(24);
         col.setPadding(pad, pad, pad, pad);
 
         TextView title = new TextView(this);
         title.setText(getApplicationInfo().loadLabel(getPackageManager()));
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextColor(Color.rgb(250, 199, 46));
-        title.setTextSize(watch ? 16 : 22);
+        title.setTextSize(22);
         title.setGravity(Gravity.CENTER);
         col.addView(title);
 
         status = new TextView(this);
         status.setTextColor(Color.WHITE);
-        status.setTextSize(watch ? 12 : 15);
+        status.setTextSize(15);
         status.setGravity(Gravity.CENTER);
         status.setPadding(0, dp(10), 0, dp(10));
-        if (watch) {
-            status.setText("Envie a sua ROM (.gba) para o relogio:\n\nadb push rom.gba "
-                    + RomStore.dropDir(this).getAbsolutePath() + "/\n\nDepois toque em Verificar.");
-        } else if (choosing && RomStore.hasRom(this)) {
+        if (choosing && RomStore.hasRom(this)) {
             status.setText("Escolha outro arquivo .gba de Super Monkey Ball Jr. para substituir a ROM atual. "
                     + "O save continua o mesmo.");
         } else {
@@ -162,14 +160,12 @@ public class LauncherActivity extends Activity {
         }
         col.addView(status);
 
-        if (!watch) {
-            col.addView(button("Escolher ROM", v -> {
-                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                i.addCategory(Intent.CATEGORY_OPENABLE);
-                i.setType("*/*");
-                startActivityForResult(i, REQ_PICK);
-            }));
-        }
+        col.addView(button("Escolher ROM", v -> {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("*/*");
+            startActivityForResult(i, REQ_PICK);
+        }));
         if (choosing && RomStore.hasRom(this)) {
             col.addView(button("Voltar ao jogo", v -> { choosing = false; tryStart(); }));
         } else {
