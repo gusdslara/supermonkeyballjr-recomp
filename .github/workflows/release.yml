@@ -39,6 +39,10 @@ jobs:
           mkdir -p assets
           for d in linux windows macos ios web; do cp artifacts/$d/* assets/; done
           ls -la assets
+      - name: Check assets (no ROM data, no recompiled build)
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends squashfs-tools
+          bash scripts/check-no-game-data.sh assets/*
       - name: Create or update the Release
         run: |
           notes=.github/release-notes/${TAG}.md
@@ -54,6 +58,8 @@ jobs:
           mkdir -p all && cd all
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --skip-existing
           rm -f SHA256SUMS
+          # Also covers the release-signed APKs uploaded by hand (RELEASING.md).
+          bash ../scripts/check-no-game-data.sh *
           sha256sum -- * | sort -k2 > SHA256SUMS
           cat SHA256SUMS
           gh release upload "$TAG" SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber

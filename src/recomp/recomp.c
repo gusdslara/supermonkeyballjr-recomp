@@ -19,6 +19,9 @@ extern const struct RecompChunk recomp_chunks[];
 extern const int recomp_chunk_count;
 extern const int recomp_insn_count;
 extern const uint64_t recomp_rom_hash;
+// Only builds made with SMBJR_ROM (code recompiled from the player's ROM) carry this string.
+// scripts/check-no-game-data.sh fails on any package that contains it: such a build is never published.
+const char recomp_build_marker[] = "SMBJR_RECOMP_BUILD: contains code recompiled from a ROM, do not distribute";
 #else
 static const struct RecompChunk* const recomp_chunks = NULL;
 static const int recomp_chunk_count = 0;
@@ -423,6 +426,9 @@ bool recomp_attach(struct mCore* core) {
 	}
 	s_gba = gba;
 	s_core = core;
+#ifdef SMBJR_RECOMP
+	fprintf(stderr, "recomp: attached (%s)\n", recomp_build_marker);
+#endif
 	core->runFrame = run_frame;
 	struct ARMCore* cpu = core->cpu;
 	if (cpu->memory.store32 != w_store32) {
