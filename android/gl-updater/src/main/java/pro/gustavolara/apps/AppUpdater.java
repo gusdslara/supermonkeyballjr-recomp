@@ -43,7 +43,9 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -69,6 +71,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *   <li>{@code pro.gustavolara.apps.NOTIFICATION_ICON}: drawable monocromático para as notificações.</li>
  *   <li>{@code pro.gustavolara.apps.ENABLED}: false desliga tudo.</li>
  *   <li>{@code pro.gustavolara.apps.DEBUG_BUILDS}: false desliga em builds debuggable (padrão: ligado).</li>
+ *   <li>{@code pro.gustavolara.apps.HEADERS_PROVIDER}: nome de uma classe do app que implementa
+ *       {@link HeadersProvider} (construtor sem argumentos), para downloads protegidos (ex.: token de licença).</li>
  * </ul>
  */
 public final class AppUpdater {
@@ -91,6 +95,10 @@ public final class AppUpdater {
     private static final AtomicBoolean busy = new AtomicBoolean(false);
     private static volatile boolean initialized;
     private static WeakReference<Activity> foreground = new WeakReference<>(null);
+    /** Activity em primeiro plano de fato (onResume..onPause); a pergunta só aparece nela. */
+    private static WeakReference<Activity> resumed = new WeakReference<>(null);
+    /** Pergunta que não pôde aparecer (ex.: diálogo de permissão por cima): mostra no próximo onResume. */
+    private static volatile Update pendingAsk;
     private static int started;
     private static final Handler main = new Handler(Looper.getMainLooper());
     /** Atualização aceita que espera o usuário liberar "instalar apps desconhecidos". */
@@ -113,12 +121,67 @@ public final class AppUpdater {
 
     private AppUpdater() {}
 
+    /**
+     * Cabeçalhos extras para as requisições ao servidor de apps (manifesto, feed e APK), ex.:
+     * {@code Authorization: Bearer <token>} quando o download do app é protegido. Só são enviados para o
+     * mesmo host de {@code BASE_URL}: nunca vazam para outro servidor. Devolver null ou vazio = nenhum.
+     * Registre por meta-data {@code pro.gustavolara.apps.HEADERS_PROVIDER} ou {@link #setHeadersProvider}.
+     * É chamado fora da main thread.
+     */
+    public interface HeadersProvider {
+        Map<String, String> headers(Context context, String url);
+    }
+
+    private static volatile HeadersProvider headersProvider;
+    private static volatile boolean headersProviderLoaded;
+    private static volatile Context appContext;
+
+    /** Registra (ou remove, com null) o provedor de cabeçalhos por código; vale mais que o meta-data. */
+    public static void setHeadersProvider(HeadersProvider p) {
+        headersProvider = p;
+        headersProviderLoaded = true;
+    }
+
+    static HeadersProvider headersProvider(Context c) {
+        if (headersProviderLoaded || c == null) return headersProvider;
+        synchronized (AppUpdater.class) {
+            if (!headersProviderLoaded) {
+                String cls = meta(c).getString("pro.gustavolara.apps.HEADERS_PROVIDER");
+                if (cls != null && !cls.trim().isEmpty()) {
+                    try {
+                        headersProvider = (HeadersProvider) Class.forName(cls.trim()).getDeclaredConstructor().newInstance();
+                    } catch (Exception e) {
+                        Log.w(TAG, "HEADERS_PROVIDER " + cls, e);
+                    }
+                }
+                headersProviderLoaded = true;
+            }
+        }
+        return headersProvider;
+    }
+
+    /** Cabeçalhos do provedor para a URL, só quando ela é do mesmo host (e esquema) do servidor de apps. */
+    static Map<String, String> extraHeaders(HeadersProvider p, Context c, String base, String url) {
+        if (p == null || url == null || base == null) return Collections.emptyMap();
+        try {
+            URL u = new URL(url), b = new URL(base);
+            if (!u.getProtocol().equalsIgnoreCase(b.getProtocol()) || !u.getHost().equalsIgnoreCase(b.getHost())
+                    || u.getPort() != b.getPort()) return Collections.emptyMap();
+            Map<String, String> h = p.headers(c, url);
+            return h != null ? h : Collections.<String, String>emptyMap();
+        } catch (Exception e) {
+            Log.w(TAG, "headers", e);
+            return Collections.emptyMap();
+        }
+    }
+
     /** Chamado pelo UpdaterInitProvider. Pode ser chamado de novo sem efeito. */
     public static synchronized void init(Context context) {
         if (initialized) return;
         final Context app = context.getApplicationContext();
         if (!isEnabled(app)) return;
         initialized = true;
+        appContext = app;
         createChannels(app);
         schedule(app);
         if (app instanceof Application) {
@@ -132,8 +195,55 @@ public final class AppUpdater {
         check(context, MODE_MANUAL);
     }
 
+    /**
+     * Estado para a interface do app (ex.: botão "Verificar atualizações" que vira "Instalar X").
+     * Bloqueia (rede): chame fora da main thread. JSON: current, currentCode, available, versionName,
+     * versionCode, size, notes; sem rede devolve o último resultado conhecido com "offline": true.
+     */
+    public static String status(Context context) {
+        Context c = context.getApplicationContext();
+        JSONObject out = new JSONObject();
+        try {
+            out.put("current", installedVersionName(c)).put("currentCode", installedVersionCode(c));
+            try {
+                Update u = fetchUpdate(c);
+                out.put("available", u != null);
+                if (u != null) out.put("versionName", u.versionName).put("versionCode", u.versionCode)
+                        .put("size", u.size).put("notes", u.notes);
+            } catch (Exception e) {
+                SharedPreferences p = prefs(c);
+                long vc = p.getLong("avail_vc", -1);
+                out.put("offline", true).put("available", vc > installedVersionCode(c));
+                if (vc > installedVersionCode(c)) out.put("versionName", p.getString("avail_name", ""))
+                        .put("versionCode", vc).put("size", p.getLong("avail_size", 0));
+            }
+        } catch (Exception ignored) {
+            // JSONException não acontece com esses tipos
+        }
+        return out.toString();
+    }
+
+    static void toast(Context c, String text) {
+        try {
+            android.widget.Toast.makeText(c, text, android.widget.Toast.LENGTH_LONG).show();
+        } catch (Exception ignored) {
+            // sem looper/janela
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    static String installedVersionName(Context c) {
+        try {
+            String n = c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionName;
+            return n == null ? "" : n;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
     static void check(Context context, final int mode) {
         final Context app = context.getApplicationContext();
+        appContext = app;
         new Thread(() -> runCheck(app, mode), "gl-updater").start();
     }
 
@@ -269,6 +379,7 @@ public final class AppUpdater {
         long remote = m.optLong("versionCode", 0);
         if (remote <= installedVersionCode(c)) {
             cleanup(c);
+            prefs(c).edit().remove("avail_vc").remove("avail_name").remove("avail_size").apply();
             return null;
         }
         if (prefs(c).getLong("bad_vc", -1) == remote) return null; // APK incompatível (outra assinatura/pacote): não insiste
@@ -286,13 +397,20 @@ public final class AppUpdater {
         u.url = resolve(baseUrl(c), apk.optString("url"));
         u.sha = apk.optString("sha256", "").toLowerCase(Locale.ROOT);
         u.size = apk.optLong("size", 0);
+        prefs(c).edit().putLong("avail_vc", u.versionCode).putString("avail_name", u.versionName)
+                .putLong("avail_size", u.size).apply();
         return u;
     }
 
     static void checkUpdate(Context c, int mode) throws Exception {
         if (downloading.get()) return;
         Update u = fetchUpdate(c);
-        if (u == null) return;
+        if (u == null) {
+            if (mode == MODE_MANUAL) main.post(() -> toast(c, t(c,
+                    "Você já está na versão mais recente.", "You already have the latest version.",
+                    "Ya tienes la versión más reciente.")));
+            return;
+        }
         SharedPreferences p = prefs(c);
         if (mode == MODE_BACKGROUND) {
             notifyAvailable(c, u);
@@ -300,9 +418,11 @@ public final class AppUpdater {
         }
         if (mode == MODE_OPEN && p.getLong("snooze_vc", -1) == u.versionCode
                 && System.currentTimeMillis() < p.getLong("snooze_until", 0)) return;
-        Activity a = foreground.get();
+        Activity a = resumed.get();
         if (a == null || a.isFinishing()) {
-            notifyAvailable(c, u);
+            // App aberto mas coberto (ex.: pedido de permissão): pergunta quando voltar ao primeiro plano.
+            if (foreground.get() != null) pendingAsk = u;
+            else notifyAvailable(c, u);
             return;
         }
         main.post(() -> ask(a, u));
@@ -344,7 +464,7 @@ public final class AppUpdater {
         } catch (Exception e) {
             prompting.set(false);
             Log.w(TAG, "dialog", e);
-            notifyAvailable(c, u);
+            pendingAsk = u; // tenta de novo no próximo onResume
         }
     }
 
@@ -360,13 +480,21 @@ public final class AppUpdater {
             accepted = u;
             final Intent settings = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + c.getPackageName()));
             try {
-                new AlertDialog.Builder(a, dialogTheme(a))
-                        .setTitle(t(c, "Permitir atualizações", "Allow updates", "Permitir actualizaciones"))
-                        .setMessage(t(c,
-                                "Para instalar a versão nova, permita que " + appLabel(c) + " instale apps. Você só faz isso uma vez; depois volte para o app.",
-                                "To install the new version, allow " + appLabel(c) + " to install apps. You only do this once; then come back to the app.",
-                                "Para instalar la nueva versión, permite que " + appLabel(c) + " instale apps. Solo lo haces una vez; luego vuelve a la app."))
-                        .setPositiveButton(t(c, "Abrir ajustes", "Open settings", "Abrir ajustes"), (d, w) -> {
+                InstallGuide.show(a, InstallGuide.PERMISSION,
+                        t(c, "Permitir atualizações", "Allow updates", "Permitir actualizaciones"),
+                        "wearos".equals(platform(c))
+                                // Wear OS: a tela é uma lista com a chave "Instalar apps desconhecidos".
+                                ? t(c,
+                                "Permita uma vez que " + appLabel(c) + " instale a versão nova: na tela seguinte, ative \"Instalar apps desconhecidos\" e volte. O download começa sozinho.",
+                                "Allow " + appLabel(c) + " once to install the new version: on the next screen, turn on \"Install unknown apps\" and come back. The download starts by itself.",
+                                "Permite una vez que " + appLabel(c) + " instale la nueva versión: en la siguiente pantalla activa \"Instalar apps desconocidas\" y vuelve. La descarga empieza sola.")
+                                : t(c,
+                                "O Android pede uma vez que você permita que " + appLabel(c) + " instale a versão nova. Na tela que vai abrir, ative \"Permitir desta fonte\" e volte para o app: o download começa sozinho.",
+                                "Android asks you once to allow " + appLabel(c) + " to install the new version. On the next screen, turn on \"Allow from this source\" and come back: the download starts by itself.",
+                                "Android te pide una vez que permitas que " + appLabel(c) + " instale la nueva versión. En la siguiente pantalla activa \"Permitir de esta fuente\" y vuelve: la descarga empieza sola."),
+                        t(c, "Abrir ajustes", "Open settings", "Abrir ajustes"),
+                        t(c, "Cancelar", "Cancel", "Cancelar"),
+                        () -> {
                             try {
                                 a.startActivity(settings);
                             } catch (Exception e) {
@@ -374,9 +502,8 @@ public final class AppUpdater {
                                 accepted = null;
                                 download(a, u);
                             }
-                        })
-                        .setNegativeButton(t(c, "Cancelar", "Cancel", "Cancelar"), (d, w) -> accepted = null)
-                        .show();
+                        },
+                        () -> accepted = null);
             } catch (Exception e) {
                 Log.w(TAG, "dialog", e);
             }
@@ -423,9 +550,37 @@ public final class AppUpdater {
                         text.setText(fmtSize(got) + " / " + fmtSize(total));
                     }
                 }));
-                main.post(() -> text.setText(t(c, "Instalando… o app reinicia sozinho.", "Installing… the app restarts by itself.", "Instalando… la app se reinicia sola.")));
                 prefs(c).edit().putString("pending_name", u.versionName).putString("pending_notes", u.notes).apply();
-                install(c, apk, u.versionName);
+                // Antes de instalar, mostra como passar pelo aviso do Play Protect (APK fora da loja).
+                main.post(() -> {
+                    try {
+                        if (dialog != null && dialog.isShowing()) dialog.dismiss();
+                    } catch (Exception ignored) {
+                        // Activity já foi embora
+                    }
+                    Activity now = resumed.get() != null ? resumed.get() : a;
+                    Runnable go = () -> new Thread(() -> {
+                        try {
+                            install(c, apk, u.versionName);
+                        } catch (Exception e) {
+                            Log.w(TAG, "install", e);
+                            main.post(() -> showError(c, e.getMessage()));
+                        }
+                    }, "gl-updater-install").start();
+                    try {
+                        InstallGuide.show(now, InstallGuide.PROTECT,
+                                t(c, "Pronto para instalar " + u.versionName, "Ready to install " + u.versionName, "Lista para instalar " + u.versionName),
+                                t(c,
+                                        "Como o app vem do nosso site e não da Play Store, o Google Play Protect pode avisar que ele não foi verificado. É esperado: toque em \"Mais detalhes\" e depois em \"Instalar mesmo assim\" (ou \"Instalar sem verificar\"). Seus dados continuam no aparelho e o app reinicia sozinho.",
+                                        "Because the app comes from our site and not from the Play Store, Google Play Protect may say it isn't verified. That's expected: tap \"More details\" and then \"Install anyway\" (or \"Install without scanning\"). Your data stays on the device and the app restarts by itself.",
+                                        "Como la app viene de nuestro sitio y no de Play Store, Google Play Protect puede avisar que no fue verificada. Es normal: toca \"Más detalles\" y luego \"Instalar de todas formas\" (o \"Instalar sin analizar\"). Tus datos se mantienen y la app se reinicia sola."),
+                                t(c, "Instalar", "Install", "Instalar"),
+                                t(c, "Agora não", "Not now", "Ahora no"),
+                                go, null);
+                    } catch (Exception e) {
+                        go.run(); // sem janela: instala direto (o Android mostra a confirmação dele)
+                    }
+                });
             } catch (Exception e) {
                 error = e.getMessage();
                 Log.w(TAG, "update", e);
@@ -576,6 +731,18 @@ public final class AppUpdater {
             } catch (Throwable ignored) {
                 // sem a permissão: segue sem pedir a posse da atualização
             }
+        }
+        // Sessões antigas deste app (ex.: app fechou antes do resultado) contam no limite do sistema: descarta.
+        try {
+            for (PackageInstaller.SessionInfo old : pi.getMySessions()) {
+                try {
+                    pi.abandonSession(old.getSessionId());
+                } catch (Exception ignored) {
+                    // já finalizada
+                }
+            }
+        } catch (Exception ignored) {
+            // sem acesso às sessões: segue
         }
         int id = pi.createSession(params);
         try (PackageInstaller.Session s = pi.openSession(id)) {
@@ -794,6 +961,7 @@ public final class AppUpdater {
         try {
             int code = h.getResponseCode();
             boolean append = code == 206 && have > 0;
+            if (code == 401 || code == 403) throw new IOException("HTTP " + code + ": download protegido, sem autorização");
             if (code != 200 && code != 206) throw new IOException("HTTP " + code);
             long got = append ? have : 0;
             long len = h.getContentLength();
@@ -826,6 +994,12 @@ public final class AppUpdater {
         h.setUseCaches(false);
         h.setRequestProperty("Cache-Control", "no-cache");
         h.setRequestProperty("User-Agent", "gl-updater/1 (Android " + Build.VERSION.RELEASE + ")");
+        Context c = appContext;
+        if (c != null) {
+            for (Map.Entry<String, String> e : extraHeaders(headersProvider(c), c, baseUrl(c), url).entrySet()) {
+                if (e.getKey() != null && e.getValue() != null) h.setRequestProperty(e.getKey(), e.getValue());
+            }
+        }
         return h;
     }
 
@@ -881,6 +1055,15 @@ public final class AppUpdater {
 
         @Override public void onActivityResumed(Activity a) {
             foreground = new WeakReference<>(a);
+            resumed = new WeakReference<>(a);
+            Update ask = pendingAsk;
+            if (ask != null) {
+                pendingAsk = null;
+                main.postDelayed(() -> {
+                    if (resumed.get() == a && !a.isFinishing()) ask(a, ask);
+                    else pendingAsk = ask;
+                }, 400);
+            }
             // Voltou dos ajustes depois de aceitar a atualização: segue com o download.
             Update u = accepted;
             if (u != null && (Build.VERSION.SDK_INT < 26 || a.getPackageManager().canRequestPackageInstalls())) {
@@ -901,7 +1084,9 @@ public final class AppUpdater {
         }
 
         @Override public void onActivityCreated(Activity a, Bundle b) {}
-        @Override public void onActivityPaused(Activity a) {}
+        @Override public void onActivityPaused(Activity a) {
+            if (resumed.get() == a) resumed = new WeakReference<>(null);
+        }
         @Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
     }
 
