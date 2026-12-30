@@ -75,8 +75,8 @@ ext.smbSigning = { android ->
         }
     }
 }
-ext.smbVersionCode = 106
-ext.smbVersionName = "1.0.6"
+ext.smbVersionCode = 107
+ext.smbVersionName = "1.0.7"
 
 // Shared native/Java configuration for the phone (:app) and watch (:wear) modules.
 ext.smbNative = { android, String appId ->
@@ -85,7 +85,7 @@ ext.smbNative = { android, String appId ->
         ndkVersion rootProject.ext.smbNdk
         defaultConfig {
             applicationId appId
-            minSdkVersion 26
+            minSdkVersion 24
             targetSdkVersion 34
             versionCode rootProject.ext.smbVersionCode
             versionName rootProject.ext.smbVersionName

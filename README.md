@@ -23,7 +23,7 @@ Every file is on the [Releases page](https://github.com/gusdslara/supermonkeybal
 | :--- | :--- | :--- |
 | ⌚ Wear OS watch | `smbjr-<ver>-wearos.apk` | `adb connect <WATCH_IP>:<PORT>` then `adb install smbjr-<ver>-wearos.apk` (enable Wi-Fi debugging in the watch's Developer options). |
 | 📲 Phone companion (optional) | `smbjr-<ver>-wearos-companion.apk` | Install on the paired phone; it sends your ROM to the watch over Wi-Fi or Bluetooth. Same package and signing key as the watch app. |
-| 📱 Android phone / tablet | `smbjr-<ver>-android-phone.apk` | Open the APK on the phone (allow "install unknown apps"), or `adb install`. Pick your `.gba` on first launch. |
+| 📱 Android 7+ phone / tablet | `smbjr-<ver>-android-phone.apk` | Open the APK on the phone (allow "install unknown apps"), or `adb install`. Pick your `.gba` on first launch. |
 | 🪟 Windows 10/11 x64 | `smbjr-<ver>-windows-x86_64.zip` | Unzip, run `smbjr.exe`. SmartScreen may warn (unsigned): *More info > Run anyway*. |
 | 🐧 Linux x86_64 | `smbjr-<ver>-linux-x86_64.AppImage` / `.tar.gz` | `chmod +x` the AppImage and run it, or extract the tarball and run `./smbjr`. |
 | 🍎 macOS 11+ (Apple Silicon & Intel) | `smbjr-<ver>-macos-universal.zip` | Unzip and move the app to Applications. It is not notarized: right-click > **Open** the first time, or `xattr -dr com.apple.quarantine "Super Recomp Ball Jr.app"`. |
