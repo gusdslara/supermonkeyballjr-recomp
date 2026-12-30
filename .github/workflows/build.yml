@@ -1,6 +1,6 @@
 # Builds every platform. Called by ci.yml (push / pull request) and release.yml (tags).
-# No job ever has a ROM: every artifact is the interpreter-only shell, which asks the player
-# for their own copy at runtime. scripts/check-no-game-data.sh fails the build if a package holds a
+# No job ever has a ROM: no artifact has the game or code translated from it: they ask
+# the player for their own copy at runtime. scripts/check-no-game-data.sh fails the build if a package holds a
 # .gba/save or a binary built with SMBJR_ROM / -PsmbjrRom (game code recompiled into it).
 name: build
 
@@ -191,13 +191,17 @@ jobs:
           distribution: temurin
           java-version: 17
       - name: Install NDK
-        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.0.12077973" "cmake;3.22.1" >/dev/null
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" "cmake;3.22.1" >/dev/null
+      - name: Rust targets (recompiler)
+        run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
       - name: Build APKs
         working-directory: android
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           chmod +x gradlew
-          ./gradlew --no-daemon -PnoRecomp :wear:assembleDebug :app:assembleDebug :companion:assembleDebug
+          ./gradlew --no-daemon :wear:assembleDebug :app:assembleDebug :companion:assembleDebug
       - name: Collect
         run: |
           mkdir -p dist

@@ -8,16 +8,37 @@ buildscript {
     }
 }
 
-// Static recompilation (phase 2): the game's code is translated to C at build time from your own
-// ROM. Opt-in only, with -PsmbjrRom=path/to/rom.gba: a build made this way contains code derived
-// from the game and is for your own device only (never publish it). Without the flag the build is
-// the interpreter-only shell, which carries nothing from the game and asks each player for a ROM.
-def findRecompRom = { ->
-    if (project.hasProperty('noRecomp')) return null
-    if (project.hasProperty('smbjrRom')) return file(project.property('smbjrRom')).absolutePath
-    return null
+// The game runs on the recompiler (externals/gba-recomp): the app translates the player's ROM to
+// native code on the device. Its libraries carry nothing from the game and are built here, for the
+// same ABIs as the app. Needs Rust (rustup target add ...), Python 3 and a C compiler.
+//
+// -PsmbjrPersonal=DIR (build-with-rom.sh only): DIR/jniLibs has the game already compiled from the
+// owner's ROM and DIR/assets has the ROM. Such a build is for its owner alone: never publish it.
+ext.smbAbis = (findProperty('smbjrAbi') ?: 'armeabi-v7a,arm64-v8a,x86_64').split(',') as List
+ext.smbNdk = findProperty('smbjrNdk') ?: '28.2.13676358'
+ext.smbPersonal = findProperty('smbjrPersonal') ? file(property('smbjrPersonal')).absoluteFile : null
+if (ext.smbPersonal && !new File(ext.smbPersonal, 'jniLibs').directory) {
+    throw new GradleException("smbjr: ${ext.smbPersonal} was not prepared by build-with-rom.sh")
 }
-ext.recompRom = findRecompRom()
+def engineSource = file('../externals/gba-recomp/AndroidPort')
+ext.smbEngine = file("$buildDir/engine")
+def sdkRoot = { ->
+    def p = new Properties()
+    def f = file('local.properties')
+    if (f.exists()) f.withInputStream { p.load(it) }
+    return p.getProperty('sdk.dir') ?: System.getenv('ANDROID_HOME') ?: System.getenv('ANDROID_SDK_ROOT')
+}
+tasks.register('recompEngine', Exec) {
+    description = 'Builds the recompiler libraries (librecomp_gba.so, libtcc.so)'
+    inputs.dir("$engineSource/crates").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.files("$engineSource/scripts/engine.py", "$engineSource/scripts/build_android.py", "$engineSource/Cargo.lock")
+    inputs.property('abis', smbAbis)
+    inputs.property('ndk', smbNdk)
+    outputs.dir(smbEngine)
+    workingDir engineSource
+    commandLine(['python3', 'scripts/engine.py', 'libraries', '--out', smbEngine.path,
+                 '--sdk', sdkRoot() ?: '', '--ndk', smbNdk] + smbAbis.collectMany { ['--abi', it] })
+}
 
 // Release signing: -PsmbjrSigning=/path/release.properties (or env SMBJR_SIGNING) with
 // storeFile/storePassword/keyAlias/keyPassword. The keystore lives outside the repo; without it
@@ -54,40 +75,33 @@ ext.smbSigning = { android ->
         }
     }
 }
-ext.smbVersionCode = 105
-ext.smbVersionName = "1.0.5"
-if (ext.recompRom) {
-    logger.lifecycle("smbjr: static recompilation from ${ext.recompRom}")
-}
+ext.smbVersionCode = 106
+ext.smbVersionName = "1.0.6"
 
 // Shared native/Java configuration for the phone (:app) and watch (:wear) modules.
 ext.smbNative = { android, String appId ->
     android.with {
         compileSdkVersion 34
-        ndkVersion (rootProject.findProperty("smbjrNdk") ?: "27.0.12077973")
+        ndkVersion rootProject.ext.smbNdk
         defaultConfig {
             applicationId appId
             minSdkVersion 26
             targetSdkVersion 34
             versionCode rootProject.ext.smbVersionCode
             versionName rootProject.ext.smbVersionName
+            // The public update must not replace a personal build.
+            manifestPlaceholders = [updaterEnabled: rootProject.ext.smbPersonal == null]
             ndk {
-                // -PsmbjrAbi=armeabi-v7a builds one ABI (the recompiled code takes ~10 min per ABI).
-                if (rootProject.hasProperty('smbjrAbi')) {
-                    abiFilters rootProject.property('smbjrAbi')
-                } else {
-                    abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86_64'
-                }
+                // -PsmbjrAbi=armeabi-v7a (or a comma-separated list) builds only those.
+                abiFilters(*rootProject.ext.smbAbis)
             }
             externalNativeBuild {
                 cmake {
-                    // 16 KB page size (Android 15+): NDK r27 links every .so with max-page-size=16384.
+                    // 16 KB page size (Android 15+): NDK r27+ links every .so with max-page-size=16384.
                     arguments "-DANDROID_STL=c++_static", "-DANDROID_ARM_NEON=TRUE", "-DCMAKE_BUILD_TYPE=Release",
                               "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
                     cFlags "-O2"
-                    if (rootProject.ext.recompRom) {
-                        arguments "-DSMBJR_ROM=${rootProject.ext.recompRom.replace(File.separator, '/')}"
-                    }
+                    arguments "-DSMBJR_ENGINE_ROOT=${rootProject.ext.smbEngine.path.replace(File.separator, '/')}"
                 }
             }
         }
@@ -114,6 +128,12 @@ ext.smbNative = { android, String appId ->
                     '../../externals/SDL/android-project/app/src/main/java'
                 ]
                 res.srcDirs = ['src/main/res', '../common/res']
+                // libtcc.so (loaded at run time) and librecomp_gba.so (linked by CMake).
+                jniLibs.srcDirs = [rootProject.ext.smbEngine]
+                if (rootProject.ext.smbPersonal) {
+                    jniLibs.srcDirs += new File(rootProject.ext.smbPersonal, 'jniLibs')
+                    assets.srcDirs += new File(rootProject.ext.smbPersonal, 'assets')
+                }
             }
         }
         // AGP 8.2 does not 16 KB-align stored .so files in the APK; compressed libs are
@@ -132,4 +152,13 @@ ext.smbNative = { android, String appId ->
         }
     }
     rootProject.ext.smbSigning(android)
+}
+
+// CMake links against the engine and the APK packs it.
+subprojects { p ->
+    p.tasks.configureEach { t ->
+        if (p.name in ['app', 'wear'] && t.name ==~ /(configureCMake|buildCMake|merge).*(RelWithDebInfo|Release|Debug|NativeLibs|JniLibFolders).*/) {
+            t.dependsOn(rootProject.tasks.named('recompEngine'))
+        }
+    }
 }

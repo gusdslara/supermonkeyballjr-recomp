@@ -13,3 +13,4 @@ web-dist/
 *.iwram
 *.ewram
 misses*.txt
+personal/

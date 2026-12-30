@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Falha se algum pacote distribuível contiver dados do jogo ou código recompilado a partir dele
-# ("bring your own ROM": todo pacote público é o shell só-interpretador, que pede a ROM ao jogador).
+# ("bring your own ROM": nenhum pacote público traz a ROM nem código traduzido dela: o app pede a ROM ao jogador).
 #
 # Uso: scripts/check-no-game-data.sh <pacote-ou-pasta-ou-binario>...
 #   Aceita .apk/.aab/.ipa/.zip, .tar/.tar.gz/.tgz, .AppImage (squashfs embutido), pastas e
@@ -8,7 +8,8 @@
 #
 # Falha quando, em qualquer arquivo do pacote:
 #   - o nome é ROM/save/estado: .gba .agb .sav .ss0-.ss9 .state;
-#   - o conteúdo traz o marcador que só builds com SMBJR_ROM / -PsmbjrRom têm
+#   - há a biblioteca do jogo do build pessoal (librcg_game.so, build-with-rom.sh) ou o marcador dela;
+#   - o conteúdo traz o marcador que só builds de desktop com SMBJR_ROM têm
 #     (recomp_build_marker em src/recomp/recomp.c) ou nomes dos fontes gerados
 #     (rc_table.c, rc_NN.c em informação de debug).
 #
@@ -24,9 +25,9 @@ fi
 exec python3 -I - "$@" <<'PY'
 import io, os, re, shutil, struct, subprocess, sys, tarfile, tempfile, zipfile
 
-BAD_NAME = re.compile(r"(?i)\.(gba|agb|sav|state|ss[0-9])$")
+BAD_NAME = re.compile(r"(?i)(\.(gba|agb|sav|state|ss[0-9])|librcg_game\.so)$")
 # Strings que só existem num binário com o jogo recompilado embutido.
-BAD_CONTENT = [b"SMBJR_RECOMP_BUILD", b"rc_table.c"]
+BAD_CONTENT = [b"SMBJR_RECOMP_BUILD", b"rc_table.c", b"RECOMP_PERSONAL_BUILD"]
 BAD_RC = re.compile(rb"rc_[0-9]{2}\.c\x00")
 
 def content_hits(data):

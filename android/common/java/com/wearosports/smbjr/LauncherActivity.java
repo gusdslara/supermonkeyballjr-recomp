@@ -103,8 +103,8 @@ public class LauncherActivity extends Activity {
                 }
             }
         }
-        // No build ever carries the ROM: it only comes from the player (transfer, picker or adb).
-        if (!RomStore.hasRom(this)) return false;
+        // No public build carries the ROM: it only comes from the player (transfer, picker or adb).
+        if (!RomStore.hasRom(this) && !RomStore.importBundled(this)) return false;
         // The game runs from its private copy (RomStore.romFile): copies sent over Wi-Fi or adb are not needed.
         RomStore.deleteDropped(this);
         if (inbox != null) { inbox.stop(); inbox = null; }

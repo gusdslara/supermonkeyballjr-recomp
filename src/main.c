@@ -13,7 +13,7 @@
 #define GL_UPDATER_IMPLEMENTATION
 #include "gl_updater.h"
 
-#define SMBJR_VERSION "1.0.5"
+#define SMBJR_VERSION "1.0.6"
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>

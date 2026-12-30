@@ -11,7 +11,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
 
-/** Private copy of the user's own ROM + header validation. Nothing is ever bundled. */
+/** Private copy of the user's own ROM + header validation. No public build bundles one. */
 public final class RomStore {
     public static final String EXPECTED_TITLE = "MONKEYBALLJR";
     public static final String EXPECTED_CODE = "ALUE";
@@ -20,6 +20,15 @@ public final class RomStore {
 
     public static File romFile(Context c) {
         return new File(c.getFilesDir(), "rom.gba");
+    }
+
+    /** Personal builds only (build-with-rom.sh): the owner's ROM travels inside the APK. */
+    static boolean importBundled(Context c) {
+        try {
+            return importFrom(c, c.getAssets().open("rom.gba")) == null;
+        } catch (IOException e) {
+            return false;  // every public build: there is none
+        }
     }
 
     /** Folder reachable with `adb push` without any storage permission. */

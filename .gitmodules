@@ -6,3 +6,7 @@
 	path = externals/mgba
 	url = https://github.com/mgba-emu/mgba.git
 	ignore = dirty
+[submodule "externals/gba-recomp"]
+	path = externals/gba-recomp
+	url = https://github.com/gusdslara/FFTARecomp-wearOS.git
+	branch = feat/armv7

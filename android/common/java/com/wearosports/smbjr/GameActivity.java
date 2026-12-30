@@ -15,7 +15,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
-/** SDL3 host for the native game (libmain.so: mGBA core + shell). */
+/** SDL3 host for the native game (libmain.so: shell on librecomp_gba.so, the recompiler). */
 public class GameActivity extends SDLActivity {
 
     // Watch: the screen never rotates. SDL asks for a sensor-driven orientation that follows
