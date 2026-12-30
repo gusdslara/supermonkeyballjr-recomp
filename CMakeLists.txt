@@ -20,6 +20,17 @@ if(ANDROID)
 endif()
 add_subdirectory(externals/SDL EXCLUDE_FROM_ALL)
 
+# ---------------------------------------------------------------- engine
+# SMBJR_ENGINE_LIBS: folder with librecomp_gba.so and libtcc.so for this target, made by
+# externals/gba-recomp/AndroidPort/scripts/engine.py (the Android build does it by itself). With it
+# the game is recompiled to native code on the device and mGBA is not part of the build at all.
+set(SMBJR_ENGINE_LIBS "" CACHE PATH "Recompiler libraries for this target (empty = libmgba)")
+set(SMBJR_ENGINE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/externals/gba-recomp/AndroidPort CACHE PATH "Recompiler sources")
+if(ANDROID AND NOT SMBJR_ENGINE_LIBS)
+	message(FATAL_ERROR "Android builds run on the recompiler: set SMBJR_ENGINE_LIBS")
+endif()
+
+if(NOT SMBJR_ENGINE_LIBS)
 # ---------------------------------------------------------------- mGBA (libmgba only)
 set(M_CORE_GBA ON CACHE BOOL "" FORCE)
 set(M_CORE_GB OFF CACHE BOOL "" FORCE)
@@ -63,17 +74,28 @@ if(NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
 	set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 endif()
 add_subdirectory(externals/mgba EXCLUDE_FROM_ALL)
+endif()
 
 # ---------------------------------------------------------------- game shell
 set(SMB_SRC
 	src/main.c
-	src/emu.c
 	src/input.c
 	src/view.c
 	src/hud.c
 	src/sprites.c
-	src/recomp/recomp.c
 )
+if(SMBJR_ENGINE_LIBS)
+	list(APPEND SMB_SRC src/emu_recomp.c)
+	set(SEEDS ${CMAKE_CURRENT_SOURCE_DIR}/tools/recomp/engine-seeds.txt)
+	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${SEEDS})
+	file(STRINGS ${SEEDS} SEED_LINES REGEX "^[TA] ")
+	list(TRANSFORM SEED_LINES REPLACE "^T (.*)$" "0x\\1|1,")
+	list(TRANSFORM SEED_LINES REPLACE "^A (.*)$" "0x\\1,")
+	list(JOIN SEED_LINES "\n" SEED_LINES)
+	file(CONFIGURE OUTPUT engine/engine_seeds.h CONTENT "static const uint32_t kEngineSeeds[] = {\n@SEED_LINES@\n};\n" @ONLY)
+else()
+	list(APPEND SMB_SRC src/emu.c src/recomp/recomp.c)
+endif()
 
 # ---------------------------------------------------------------- static recompilation (phase 2)
 # Point SMBJR_ROM at your own ROM to translate the game's code to C at build time. The generated
@@ -178,7 +200,17 @@ else()
 	endif()
 endif()
 
-target_link_libraries(${SMB_TARGET} PRIVATE SDL3::SDL3 mgba)
+target_link_libraries(${SMB_TARGET} PRIVATE SDL3::SDL3)
+if(SMBJR_ENGINE_LIBS)
+	if(SMBJR_ROM)
+		message(FATAL_ERROR "SMBJR_ROM belongs to the libmgba build; see build-with-rom.sh")
+	endif()
+	target_compile_definitions(${SMB_TARGET} PRIVATE SMBJR_ENGINE)
+	target_include_directories(${SMB_TARGET} PRIVATE src ${SMBJR_ENGINE_DIR}/crates/recomp-capi/include ${CMAKE_CURRENT_BINARY_DIR}/engine)
+	target_link_libraries(${SMB_TARGET} PRIVATE ${SMBJR_ENGINE_LIBS}/librecomp_gba.so)
+else()
+	target_link_libraries(${SMB_TARGET} PRIVATE mgba)
+endif()
 if(SMBJR_ROM)
 	target_link_libraries(${SMB_TARGET} PRIVATE smbjr_recomp)
 	target_compile_definitions(${SMB_TARGET} PRIVATE SMBJR_RECOMP)

@@ -37,6 +37,9 @@ static struct {
 	const char* missesPath;  // --misses FILE: addresses that fell back to the interpreter, written at exit
 	SDL_IOStream* hashLog;  // --hashlog FILE: per-frame state hash (native vs. interpreter check)
 	int frameNo;
+	SDL_Thread* loader;    // emu_init running: the first time it compiles the game on the device
+	bool failed;
+	SDL_AtomicInt loaded;  // its result: 1 ready, -1 failed
 	char err[512];
 	char note[512];  // last ROM pick error (kept while the loader keeps polling)
 	char base[1024];
@@ -90,6 +93,11 @@ static const char* rom_check(const char* path) {
 	return NULL;
 }
 
+static void start_game(void);
+#ifdef SMBJR_ENGINE
+static int SDLCALL load_game(void* unused);
+#endif
+
 // Loads the ROM if it is there. Also polled while waiting (web upload, adb push, file copy).
 static bool try_load_rom(void) {
 	if (!file_exists(A.romPath)) {
@@ -101,20 +109,85 @@ static bool try_load_rom(void) {
 		SDL_strlcpy(A.err, bad, sizeof(A.err));
 		return false;
 	}
+#ifdef SMBJR_ENGINE
+	recomp_set_enabled(!A.interp);
+	SDL_SetAtomicInt(&A.loaded, 0);
+	A.loader = SDL_CreateThread(load_game, "load", NULL);
+	if (A.loader) {
+		return true;
+	}
+#endif
 	if (!emu_init(A.romPath, A.savePath, A.err, sizeof(A.err))) {
 		return false;
 	}
-	A.running = true;
 	if (A.interp) {
 		recomp_set_enabled(false);
 	}
+	start_game();
+	return true;
+}
+
+static void start_game(void) {
+	A.running = true;
 	A.frameNs = 1e9 / emu_fps();
 	emu_set_hud_split(true);
 	A.lastNs = A.fpsStartNs = SDL_GetTicksNS();
 	A.accNs = 0;
 	SDL_Log("ROM: %s  (%.4f fps)  save: %s", A.romPath, emu_fps(), A.savePath);
-	return true;
 }
+
+#ifdef SMBJR_ENGINE
+static int SDLCALL load_game(void* unused) {
+	SDL_SetAtomicInt(&A.loaded, emu_init(A.romPath, A.savePath, A.err, sizeof(A.err)) ? 1 : -1);
+	return 0;
+}
+
+// Takes the finished loader's result. True while there is nothing else to do but wait.
+static bool still_loading(void) {
+	if (!A.loader) {
+		return false;
+	}
+	int loaded = SDL_GetAtomicInt(&A.loaded);
+	if (!loaded) {
+		return true;
+	}
+	SDL_WaitThread(A.loader, NULL);
+	A.loader = NULL;
+	if (loaded > 0) {
+		start_game();
+	} else {
+		SDL_Log("%s", A.err);
+		A.failed = true;  // the same file would fail again
+	}
+	return false;
+}
+
+static void render_loading(void) {
+	int w, h, percent = emu_prepare_percent();
+	SDL_GetRenderOutputSize(A.ren, &w, &h);
+	SDL_SetRenderDrawColor(A.ren, 0, 0, 0, 255);
+	SDL_RenderClear(A.ren);
+	float s = SDL_max(1.0f, SDL_floorf(SDL_min(w / 220.0f, h / 180.0f)));
+	SDL_SetRenderScale(A.ren, s, s);
+	float cx = w / s / 2, y = h / s / 2 - 30;
+	char step[32] = "";
+	if (percent >= 0) {
+		SDL_snprintf(step, sizeof(step), "%d%%", percent);
+	}
+	const char* lines[] = { "Preparando o jogo", step, "So na primeira vez" };
+	for (int i = 0; i < 3; ++i) {
+		if (i == 0) SDL_SetRenderDrawColor(A.ren, 250, 199, 46, 255);
+		else SDL_SetRenderDrawColor(A.ren, 255, 255, 255, 255);
+		SDL_RenderDebugText(A.ren, cx - SDL_strlen(lines[i]) * 4.0f, y + (i == 0 ? 0 : 20 + i * 14), lines[i]);
+	}
+	SDL_FRect track = { cx - 60, y + 18, 120, 6 }, bar = { cx - 60, y + 18, 1.2f * SDL_max(percent, 0), 6 };
+	SDL_SetRenderDrawColor(A.ren, 60, 60, 60, 255);
+	SDL_RenderFillRect(A.ren, &track);
+	SDL_SetRenderDrawColor(A.ren, 250, 199, 46, 255);
+	SDL_RenderFillRect(A.ren, &bar);
+	SDL_SetRenderScale(A.ren, 1, 1);
+}
+#endif
 
 #if !defined(__EMSCRIPTEN__) && !defined(SDL_PLATFORM_ANDROID)
 // Desktop ROM picking: file dialog (click / Ctrl+O) or drag & drop. The chosen file is
@@ -150,6 +223,10 @@ static void import_rom(const char* path) {
 		SDL_Log("%s: %s", bad, path);
 		return;
 	}
+	if (A.loader) {
+		return;  // still preparing the previous one
+	}
+	A.failed = false;
 	char dst[1024];
 	SDL_snprintf(dst, sizeof(dst), "%srom.gba", A.base);
 	// The core keeps the ROM file open: release it before overwriting (Windows locks it).
@@ -378,6 +455,9 @@ static void update_hud(void) {
 
 static void set_paused(bool p) {
 	A.paused = p;
+	if (p && A.running) {
+		emu_flush_save();  // the system may end the app without another word
+	}
 	if (A.audio) {
 		if (p) {
 			SDL_PauseAudioStreamDevice(A.audio);
@@ -453,7 +533,7 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* e) {
 			break;
 		case SDLK_F10:
 			recomp_set_enabled(!recomp_enabled());
-			view_toast(recomp_enabled() ? "Codigo recompilado (nativo)" : "Interpretador mGBA");
+			view_toast(recomp_enabled() ? "Codigo recompilado (nativo)" : "Interpretador");
 			break;
 		case SDLK_F9:
 			A.showDebug = !A.showDebug;
@@ -500,8 +580,9 @@ static void run_emulation(void) {
 	int ran = 0;
 	while (A.accNs >= A.frameNs && ran < (A.fast ? 8 : 3)) {
 		A.accNs -= A.frameNs;
-		emu_run_frame(input_frame());
 		++ran;
+		// Catching up: only the last frame reaches the screen, so only that one is drawn.
+		emu_run_frame(input_frame(), A.accNs < A.frameNs || ran >= (A.fast ? 8 : 3));
 		int n = emu_read_audio(samples, 4096);
 		if (A.audio && n > 0 && !A.fast) {
 			int queued = SDL_GetAudioStreamQueued(A.audio) / 4;
@@ -565,7 +646,7 @@ static SDL_AppResult test_iterate(void) {
 	static int16_t samples[4096 * 2];
 	bool shot = false;
 	for (int i = 0; i < 10 && A.frameNo < A.testFrames; ++i) {
-		emu_run_frame(test_keys(A.frameNo));
+		emu_run_frame(test_keys(A.frameNo), true);
 		if (A.hashLog) {
 			SDL_IOprintf(A.hashLog, "%d %016llx\n", A.frameNo, (unsigned long long) emu_state_hash());
 		}
@@ -611,9 +692,13 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
 		run_emulation();
 		update_hud();
 		view_render(A.ren, A.tex);
-	} else {
+#ifdef SMBJR_ENGINE
+	} else if (still_loading()) {
+		render_loading();
+#endif
+	} else if (!A.running) {
 		static int poll;
-		if (++poll % 30 == 0 && try_load_rom()) {
+		if (++poll % 30 == 0 && !A.failed && try_load_rom()) {
 			return SDL_APP_CONTINUE;
 		}
 #if defined(SDL_PLATFORM_IOS)
@@ -679,6 +764,10 @@ static void recomp_report(void) {
 void SDL_AppQuit(void* appstate, SDL_AppResult result) {
 	if (A.hashLog) {
 		SDL_CloseIO(A.hashLog);
+	}
+	if (A.loader) {
+		SDL_WaitThread(A.loader, NULL);
+		A.running = SDL_GetAtomicInt(&A.loaded) > 0;
 	}
 	if (A.running) {
 		recomp_report();

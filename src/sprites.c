@@ -4,8 +4,6 @@
 
 #include <string.h>
 
-#include <mgba/internal/gba/gba.h>
-
 static const uint8_t SW[3][4] = { { 8, 16, 32, 64 }, { 16, 32, 32, 64 }, { 8, 8, 16, 32 } };
 static const uint8_t SH[3][4] = { { 8, 16, 32, 64 }, { 8, 8, 16, 32 }, { 16, 32, 32, 64 } };
 
@@ -17,18 +15,17 @@ static inline uint32_t bgr555_to_rgba(uint16_t c, uint8_t a) {
 	return r | (g << 8) | (b << 16) | ((uint32_t) a << 24);
 }
 
-void sprites_decode(void* board, SpriteClassifyFn classify, uint32_t* const* layers, int nLayers) {
-	struct GBA* gba = board;
+void sprites_decode(const struct SpriteMemory* mem, SpriteClassifyFn classify, uint32_t* const* layers, int nLayers) {
 	for (int l = 0; l < nLayers; ++l) {
 		memset(layers[l], 0, SPR_W * SPR_H * sizeof(uint32_t));
 	}
 
-	uint16_t dispcnt = gba->memory.io[0];
+	uint16_t dispcnt = mem->dispcnt;
 	bool map1d = dispcnt & 0x40;
 	bool bitmapMode = (dispcnt & 7) >= 3;
-	const uint8_t* vram = (const uint8_t*) gba->video.vram;
-	const uint16_t* pal = gba->video.palette + 256;
-	const uint16_t* oam = gba->video.oam.raw;
+	const uint8_t* vram = mem->vram;
+	const uint16_t* pal = mem->palette;
+	const uint16_t* oam = mem->oam;
 
 	// Lower OAM index = higher priority, so paint from the back.
 	for (int i = 127; i >= 0; --i) {

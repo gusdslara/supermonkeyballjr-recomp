@@ -45,7 +45,12 @@ static void on_frame_started(void* ctx) {
 			s_hudPtrs[i] = s_hudLayers[i];
 		}
 	}
-	sprites_decode(s_core->board, hud_classify, s_hudPtrs, HUD_COUNT);
+	struct GBA* board = s_core->board;
+	struct SpriteMemory mem = {
+		.dispcnt = board->memory.io[0], .vram = (const uint8_t*) board->video.vram,
+		.palette = board->video.palette + 256, .oam = board->video.oam.raw,
+	};
+	sprites_decode(&mem, hud_classify, s_hudPtrs, HUD_COUNT);
 	// Hysteresis: switch on at once, switch off only after a sustained absence, so a
 	// one-frame OAM hiccup never flips the layout back and forth.
 	static int misses;
@@ -178,7 +183,11 @@ static bool perf_ab(void) {
 #endif
 }
 
-void emu_run_frame(uint16_t keys) {
+int emu_prepare_percent(void) { return -1; }
+void emu_flush_save(void) {}  // mGBA keeps the file mapped
+
+void emu_run_frame(uint16_t keys, bool render) {
+	(void) render;
 	s_core->setKeys(s_core, keys);
 	uint64_t t0 = SDL_GetTicksNS();
 	s_core->runFrame(s_core);
@@ -238,28 +247,6 @@ bool emu_load_state(const char* path) {
 
 uint16_t emu_dispcnt(void) {
 	return (uint16_t) s_core->busRead16(s_core, 0x04000000);
-}
-
-
-void emu_dump_oam(void) {
-	struct GBA* gba = s_core->board;
-	union GBAOAM* oam = &gba->video.oam;
-	static const int SW[4][4] = { { 8, 16, 32, 64 }, { 16, 32, 32, 64 }, { 8, 8, 16, 32 } };
-	static const int SH[4][4] = { { 8, 16, 32, 64 }, { 8, 8, 16, 32 }, { 16, 32, 32, 64 } };
-	for (int i = 0; i < 128; ++i) {
-		uint16_t a = oam->raw[i * 4], b = oam->raw[i * 4 + 1], c = oam->raw[i * 4 + 2];
-		bool aff = a & 0x100;
-		if (!aff && (a & 0x200)) {
-			continue;  // disabled
-		}
-		int shape = a >> 14, size = b >> 14;
-		int y = a & 0xFF, x = b & 0x1FF;
-		if (y >= 160) y -= 256;
-		if (x >= 240) x -= 512;
-		SDL_Log("obj%3d x=%4d y=%4d %dx%d aff=%d dbl=%d mode=%d 8bpp=%d tile=%4d prio=%d pal=%2d flip=%d%d",
-		        i, x, y, SW[shape][size], SH[shape][size], aff, aff && (a & 0x200), (a >> 10) & 3, (a >> 13) & 1,
-		        c & 0x3FF, (c >> 10) & 3, c >> 12, aff ? 0 : (b >> 12) & 1, aff ? 0 : (b >> 13) & 1);
-	}
 }
 
 uint64_t emu_state_hash(void) {
