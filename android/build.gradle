@@ -130,6 +130,7 @@ ext.smbNative = { android, String appId ->
                 res.srcDirs = ['src/main/res', '../common/res']
                 // libtcc.so (loaded at run time) and librecomp_gba.so (linked by CMake).
                 jniLibs.srcDirs = [rootProject.ext.smbEngine]
+                assets.srcDirs += rootProject.file('common/assets')
                 if (rootProject.ext.smbPersonal) {
                     jniLibs.srcDirs += new File(rootProject.ext.smbPersonal, 'jniLibs')
                     assets.srcDirs += new File(rootProject.ext.smbPersonal, 'assets')

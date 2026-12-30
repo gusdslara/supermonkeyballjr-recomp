@@ -7,7 +7,7 @@
 
 A native port of **Super Monkey Ball Jr.** (GBA, 2002, Realism/THQ) built for **Wear OS smartwatches** with round displays (Samsung Galaxy Watch 4/5/6/7/Ultra, Google Pixel Watch 1/2/3, Xiaomi Watch 2, etc.), plus Android phones, Windows/Linux/macOS and the web (WebAssembly). A custom **SDL3** shell adds wrist-gyro tilt, a round lens and a HUD redrawn for the round screen. The ROM is **not** distributed: each player loads their own copy.
 
-> **Current phase: 2, static recompilation.** The game's code is translated to C ahead of time and runs as native code; mGBA only provides the GBA hardware. See [Project Phases](#-project-phases).
+> **On Android and Wear OS there is no emulator.** The app translates your ROM to native code on the device itself, 32-bit (Galaxy Watch) and 64-bit alike; on a slow device you can [compile it on a computer](#-build-with-your-own-rom-on-a-computer) instead. The desktop, iOS and web downloads still interpret the game with mGBA unless you [build them with your ROM](#-phase-2-real-static-recompilation).
 
 **[Download the latest release](https://github.com/gusdslara/supermonkeyballjr-recomp/releases/latest)** · **[Play in the browser](https://gusdslara.github.io/supermonkeyballjr-recomp/)** (bring your own ROM)
 
@@ -17,7 +17,7 @@ A native port of **Super Monkey Ball Jr.** (GBA, 2002, Realism/THQ) built for **
 
 ## 📦 Download & Install
 
-Every file is on the [Releases page](https://github.com/gusdslara/supermonkeyballjr-recomp/releases/latest), with a `SHA256SUMS` file to verify them (`sha256sum -c SHA256SUMS --ignore-missing`). Release builds are the **ROM-agnostic shell** (mGBA core + the native SDL3 front end); the statically recompiled code is produced only from your own ROM when you [build it yourself](#-phase-2-real-static-recompilation).
+Every file is on the [Releases page](https://github.com/gusdslara/supermonkeyballjr-recomp/releases/latest), with a `SHA256SUMS` file to verify them (`sha256sum -c SHA256SUMS --ignore-missing`). No release carries the game or code made from it: each app asks for your own ROM.
 
 | Platform | File | How to install |
 | :--- | :--- | :--- |
@@ -36,12 +36,28 @@ Every file is on the [Releases page](https://github.com/gusdslara/supermonkeybal
   <img src="watch_smbjr_gyro_demo.png" alt="Super Monkey Ball Jr. on Wear OS - wrist gyro tilt and round lens" width="800">
 </p>
 
+### ⏱️ First start on Android and Wear OS
+The first time, the app compiles the game: seconds on a phone, longer on a watch (a progress bar shows it). The result is kept, so the next starts are immediate. Code that only shows up later, such as a new stage, is compiled in the background while you play.
+
+---
+
+## 💻 Build with your own ROM on a computer
+For a slow watch or phone: the computer does all the work and the game starts at once, with better optimized code.
+
+1. `git clone --recursive https://github.com/gusdslara/supermonkeyballjr-recomp.git`
+2. Put your own Super Monkey Ball Jr. `.gba` in that folder.
+3. Run `./build-with-rom.sh`. The APKs appear in `personal/`.
+
+`--target watch --abi armeabi-v7a` builds only what a Galaxy Watch needs, and `--install SERIAL` installs it (serial from `adb devices`). Needs Linux or macOS, JDK 17 or 21, the Android SDK (platform 34, CMake 3.22.1, NDK 28.2.13676358), Python 3, a C compiler and [Rust](https://rustup.rs) with its Android targets; the script says what is missing.
+
+> ⚠️ A personal APK contains your ROM and code made from it. Keep it for yourself and do not publish it. It is signed with your debug key, so uninstall the public app first (this deletes its save), or pass your own key in `SMBJR_SIGNING`. It does not update itself.
+
 ---
 
 ## 🧭 Project Phases
 
 ### ✅ Phase 1: Native shell on the libmgba core
-The game's ARM7TDMI code runs on the **libmgba** core (MPL-2.0), which interprets the CPU and emulates the GBA hardware. Everything around the core is new code written for this port:
+Where it started, and still what the desktop, iOS and web downloads use: the game's ARM7TDMI code runs on the **libmgba** core (MPL-2.0), which interprets the CPU and emulates the GBA hardware. Everything around the core is new code written for this port:
 - an SDL3 shell that runs on Wear OS, Android, desktop and the web from a single C code base;
 - a HUD read from the GBA sprite memory (OAM/VRAM) every frame and redrawn natively for round and wide screens;
 - the round lens, the flat-menu frame and the widescreen smart-stretch;
@@ -50,8 +66,13 @@ The game's ARM7TDMI code runs on the **libmgba** core (MPL-2.0), which interpret
 
 All four platforms are playable today.
 
-### ✅ Phase 2: Real static recompilation
-The game is no longer interpreted. Every instruction of Super Monkey Ball Jr. is translated **ahead of time** into C and compiled by each platform's own compiler (MinGW/GCC/Clang on desktop, the NDK on Wear OS and Android, Emscripten for the web), so the game runs as native x86-64, ARM64, ARMv7 or WebAssembly code.
+### ✅ Phase 3: Recompilation on the device (Android and Wear OS, since v1.0.6)
+mGBA is gone from the Android apps. `src/emu_recomp.c` runs on `librecomp_gba.so`, the recompiler shared with [FFTARecomp](https://github.com/gusdslara/FFTARecomp-wearOS) (`externals/gba-recomp`): it analyzes the ROM, writes C and compiles it with TinyCC inside the app, for arm64-v8a, armeabi-v7a and x86_64. RAM code (the 3D renderer) is guarded by its contents, and each overlay keeps its own translation. Picture, sound, DMA and timers are the recompiler's own runtime, written in Rust.
+
+It is not cycle-exact: interrupts are taken between blocks, so frames can differ from mGBA by small timing differences. Code never seen before is interpreted until its translation is ready (about 2 instructions per frame once a stage is running). Every 600 frames the log shows `perf:` with the time per frame and how much was still interpreted.
+
+### ✅ Phase 2: Real static recompilation (desktop and web, from your ROM)
+In a build made with your ROM the game is no longer interpreted. Every instruction of Super Monkey Ball Jr. is translated **ahead of time** into C and compiled by each platform's own compiler (MinGW/GCC/Clang on desktop, Emscripten for the web), so the game runs as native x86-64, ARM64 or WebAssembly code.
 
 **How it works**
 - **`tools/recomp/recomp.py`** reads your ROM at build time and finds the code by recursive descent from the entry point, code pointers in literal pools and pointer tables, and the entry points learned at runtime (`entries.txt`). About 101,100 instructions are translated.
@@ -73,14 +94,14 @@ cmake -S . -B build/rc -G Ninja -DCMAKE_BUILD_TYPE=Release -DSMBJR_ROM="path/Sup
 cmake --build build/rc
 ./build/rc/smbjr rom.gba            # F10 switches between native code and the interpreter
 ```
-Android/Wear OS builds recompile only when you pass `-PsmbjrRom=path/to/your.gba` explicitly (nothing is picked up automatically); `-PnoRecomp` builds the interpreter-only shell; `-PsmbjrNdk=<version>` selects another NDK. Gradle 8.9 needs JDK 17 or 21. Without a ROM at build time you get the Phase 1 shell. The generated C is derived from the game, so it is **never committed or distributed**: you produce it from your own ROM. A build from another ROM revision detects the mismatch and uses the interpreter.
+Without a ROM at build time you get the Phase 1 shell. The generated C is derived from the game, so it is **never committed or distributed**: you produce it from your own ROM. A build from another ROM revision detects the mismatch and uses the interpreter.
 
-> ⚠️ A build made with `SMBJR_ROM` (APK, `.exe` or `.wasm`) contains code translated from the game. Keep it for yourself: do not upload it to a store, a release page or a public web host. The published releases and the public web build are the interpreter-only shell, which asks each player for their own ROM.
+> ⚠️ A build made with `SMBJR_ROM` (`.exe` or `.wasm`) contains code translated from the game. Keep it for yourself: do not upload it to a store, a release page or a public web host. The published releases and the public web build are the interpreter-only shell, which asks each player for their own ROM.
 
 ### 🔭 Next phases
 - **Phase 2b, leaner native code:** drop the per-instruction pipeline bookkeeping where it is provably unused, keep registers in locals across a block, and link known call targets directly instead of through the dispatcher.
-- **Phase 3, native analog input:** patch the recompiled input routine so tilt reaches the game as a real analog value instead of D-pad pulses.
-- **Phase 4, native renderer:** replace the game's software 3D rasterizer with a native one for high resolution, true widescreen and 60 fps.
+- **Phase 4, native analog input:** patch the recompiled input routine so tilt reaches the game as a real analog value instead of D-pad pulses.
+- **Phase 5, native renderer:** replace the game's software 3D rasterizer with a native one for high resolution, true widescreen and 60 fps.
 
 ---
 
@@ -123,7 +144,7 @@ Android/Wear OS builds recompile only when you pass `-PsmbjrRom=path/to/your.gba
 git clone --recursive https://github.com/gusdslara/supermonkeyballjr-recomp.git
 # already cloned? git submodule update --init
 ```
-mGBA 0.10.5 and SDL 3.4.10 are git submodules in `externals/`. The web build applies `patches/mgba-emscripten-no-pthreads.patch` to mGBA by itself.
+mGBA 0.10.5 (desktop and web), SDL 3.4.10 and the recompiler are git submodules in `externals/`. The Android build also compiles the recompiler: it needs Python 3, a C compiler and [Rust](https://rustup.rs) with `rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android`. The web build applies `patches/mgba-emscripten-no-pthreads.patch` to mGBA by itself.
 
 ### 1. Build the Wear OS APK
 ```bash
@@ -133,7 +154,7 @@ cd android
 Output APK:
 `android/wear/build/outputs/apk/debug/wear-debug.apk`
 
-Use JDK 17/21 (for example, set `JAVA_HOME` to Android Studio's `jbr`). ABIs: armeabi-v7a (Galaxy Watch 4/5), arm64-v8a, x86_64 (emulator).
+Use JDK 17/21 (for example, set `JAVA_HOME` to Android Studio's `jbr`). ABIs: armeabi-v7a (Galaxy Watch), arm64-v8a, x86_64 (emulator).
 
 Release builds (`assembleRelease`) are signed with your own key when you pass `-PsmbjrSigning=/path/to/release.properties` (keys `storeFile`, `storePassword`, `keyAlias`, `keyPassword`); without it they fall back to the debug key. Keep the keystore outside the repository. The watch app and the companion app must be signed with the same key.
 
@@ -242,7 +263,8 @@ python -m http.server 8090 --directory build/web    # open http://localhost:8090
 ## 🗂️ Project Structure
 ```
 src/main.c     SDL3 loop (callbacks), audio, hotkeys, --test mode
-src/emu.c      libmgba wrapper (ROM, frame, blip audio, EEPROM, savestate)
+src/emu_recomp.c  the game on the recompiler (Android, Wear OS)
+src/emu.c      the game on libmgba (desktop, iOS, web)
 src/input.c    touch/gyro/gamepad/keyboard -> analog -> D-pad PWM, calibration
 src/view.c     round lens, flat menus, widescreen, native HUD, overlay, toasts
 src/sprites.c  GBA sprite decoder (OAM/VRAM) -> RGBA HUD layers
@@ -251,7 +273,7 @@ src/recomp/    static recompilation runtime: dispatcher, RAM-code guards, covera
 tools/recomp/  recomp.py (ARM/Thumb -> C), learn.py (runtime misses -> entries), entries.txt, ramcode.txt
 web/shell.html web page (ROM, gyro, fullscreen, IndexedDB)
 android/       :wear and :app + common/ (LauncherActivity, GameActivity, RomStore, RomInbox QR transfer)
-externals/     mgba 0.10.5, SDL 3.4.10 (git submodules)
+externals/     gba-recomp (recompiler), mgba 0.10.5, SDL 3.4.10 (git submodules)
 patches/       mGBA patch for the single-threaded web build
 res/           icons, Windows .rc, Apple Info.plist templates, Linux .desktop
 cmake/         MinGW-w64 cross toolchain
@@ -263,7 +285,8 @@ cmake/         MinGW-w64 cross toolchain
 ## 📜 Credits & Acknowledgments
 
 - Original game by **Realism** and **THQ** (2002). Super Monkey Ball is a trademark of SEGA. Use only your own legally owned copy.
-- Emulation core: [mGBA](https://github.com/mgba-emu/mgba) by endrift (MPL-2.0).
+- Android recompiler: [FFTARecomp](https://github.com/Jorge262007/FFTARecomp) by Jorge262007 (MIT or Apache-2.0), with [TinyCC](https://github.com/TinyCC/tinycc) (LGPL-2.1-or-later).
+- Desktop, iOS and web core: [mGBA](https://github.com/mgba-emu/mgba) by endrift (MPL-2.0).
 - Powered by [SDL3](https://github.com/libsdl-org/SDL) (zlib) and [ZXing](https://github.com/zxing/zxing) for the QR code (Apache-2.0).
 - Trail-stick design inspired by [Gen1Recomp](https://github.com/bryanthaboi/gen1recomp).
 - App icon: artwork supplied by the project owner (`android/icon-source.png`); `python android/make_icons.py` regenerates every Android, web, desktop, macOS and iOS size from it.
@@ -276,9 +299,9 @@ cmake/         MinGW-w64 cross toolchain
 
 - This repository and its releases contain **no ROM, BIOS or asset extracted from the game**. Every build asks the player for their own copy, validates it, and keeps it on the device only.
 - You must own a legal copy of Super Monkey Ball Jr. (GBA) to use this software. Do not ask for ROMs in issues.
-- Builds you make with `SMBJR_ROM` contain code statically recompiled from your copy of the game: they are for your own use and require that same legally obtained copy. Do not redistribute them.
+- Builds you make with `build-with-rom.sh` or `SMBJR_ROM` contain code statically recompiled from your copy of the game: they are for your own use and require that same legally obtained copy. Do not redistribute them.
 - Not affiliated with, endorsed or sponsored by SEGA, THQ, Realism or Nintendo. Super Monkey Ball is a trademark of SEGA; Game Boy Advance is a trademark of Nintendo. All trademarks belong to their respective owners.
 
 ## 📄 License
 
-The code in this repository is licensed under the [GNU GPL v3.0](LICENSE). Bundled third-party code keeps its own license: mGBA (MPL-2.0), SDL3 (zlib), ZXing (Apache-2.0).
+The code in this repository is licensed under the [GNU GPL v3.0](LICENSE). Bundled third-party code keeps its own license: mGBA (MPL-2.0), the recompiler (MIT or Apache-2.0), TinyCC (LGPL-2.1-or-later), SDL3 (zlib), ZXing (Apache-2.0).

@@ -1,7 +1,7 @@
 # Builds every platform. Called by ci.yml (push / pull request) and release.yml (tags).
 # No job ever has a ROM: no artifact has the game or code translated from it: they ask
 # the player for their own copy at runtime. scripts/check-no-game-data.sh fails the build if a package holds a
-# .gba/save or a binary built with SMBJR_ROM / -PsmbjrRom (game code recompiled into it).
+# .gba/save or a binary built with SMBJR_ROM  or build-with-rom.sh (game code compiled into it).
 name: build
 
 on:
@@ -192,6 +192,8 @@ jobs:
           java-version: 17
       - name: Install NDK
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" "cmake;3.22.1" >/dev/null
+      - name: Test the personal build script and the release check
+        run: bash scripts/test-personal-build.sh
       - name: Rust targets (recompiler)
         run: |
           rustup toolchain install stable --profile minimal && rustup default stable
