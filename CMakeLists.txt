@@ -187,7 +187,11 @@ else()
 		if(IOS)
 			file(GLOB IOS_ICONS ${CMAKE_CURRENT_SOURCE_DIR}/res/ios/Icon-*.png)
 			list(FILTER IOS_ICONS EXCLUDE REGEX "Icon-1024")
-			target_sources(smbjr PRIVATE ${IOS_ICONS})
+			# New-version notice (apps-hub/ios/GLUpdateNotice.m); registers itself, no call needed.
+			enable_language(OBJC)
+			target_sources(smbjr PRIVATE ${IOS_ICONS} src/ios/GLUpdateNotice.m)
+			set_source_files_properties(src/ios/GLUpdateNotice.m PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+			target_link_libraries(smbjr PRIVATE "-framework UIKit" "-framework Foundation")
 			set_target_properties(smbjr PROPERTIES
 				MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/res/apple/Info-iOS.plist.in
 				RESOURCE "${IOS_ICONS}"
