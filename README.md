@@ -4,14 +4,26 @@
 [![Release](https://img.shields.io/github/v/release/gusdslara/supermonkeyballjr-recomp?sort=semver)](https://github.com/gusdslara/supermonkeyballjr-recomp/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
 ![Platforms](https://img.shields.io/badge/platforms-Wear%20OS%20%7C%20Android%20%7C%20Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20iOS%20%7C%20Web-informational)
+[![Listed on PlayPorted](https://playported.com/badge.svg)](https://playported.com/ports/4749-super-monkey-ball-jr/)
+<a href="https://recompa.app/port/supermonkeyballjr-recomp/"><img src="https://recompa.app/badge-en.svg" alt="Available on Recompa" height="28"></a>
 
-A native port of **Super Monkey Ball Jr.** (GBA, 2002, Realism/THQ) built for **Wear OS smartwatches** with round displays (Samsung Galaxy Watch 4/5/6/7/Ultra, Google Pixel Watch 1/2/3, Xiaomi Watch 2, etc.), plus Android phones, Windows/Linux/macOS and the web (WebAssembly). A custom **SDL3** shell adds wrist-gyro tilt, a round lens and a HUD redrawn for the round screen. The ROM is **not** distributed: each player loads their own copy.
+**Super Monkey Ball Jr.** (GBA, 2002, Realism/THQ) on **Wear OS smartwatches** with round displays, and also on Android phones, Windows, Linux, macOS, iOS and the web. A custom **SDL3** shell adds wrist-gyro tilt, a round lens and a HUD redrawn for the round screen.
 
-> **On Android and Wear OS there is no emulator.** The app translates your ROM to native code on the device itself, 32-bit (Galaxy Watch) and 64-bit alike; on a slow device you can [compile it on a computer](#-build-with-your-own-rom-on-a-computer) instead. The desktop, iOS and web downloads still interpret the game with mGBA unless you [build them with your ROM](#-phase-2-real-static-recompilation).
+This is an original project, not a fork, and it stands on other people's work: the recompiler comes from [FFTARecomp](https://github.com/Jorge262007/FFTARecomp) by Jorge Rios, built on [gba-recomp](https://github.com/JRickey/gba-recomp) by JRickey, and the desktop, iOS and web versions run on [mGBA](https://github.com/mgba-emu/mgba) by endrift. Full list in [Credits](#-credits--acknowledgments).
+
+> **Bring your own ROM.** We do not host, include, send or link to ROMs or BIOS files. You need your own, legally obtained copy of Super Monkey Ball Jr. (GBA), and it stays on your device.
+
+**How the game runs, by platform**
+
+| Platform | How the game's code runs |
+| :--- | :--- |
+| Wear OS and Android | **Recompiled.** The app translates your ROM to native code on the device itself, 32-bit (Galaxy Watch) and 64-bit alike. On a slow device you can [compile it on a computer](#-build-with-your-own-rom-on-a-computer) instead. |
+| Windows, Linux, macOS, iOS and web downloads | **Emulated.** The game runs on the mGBA core, inside the same shell. |
+| Desktop or web [built by you with your ROM](#-phase-2-real-static-recompilation-desktop-and-web-from-your-rom) | **Recompiled** ahead of time. These builds contain game code, so we never publish them. |
 
 **[Download the latest release](https://github.com/gusdslara/supermonkeyballjr-recomp/releases/latest)** · **[Play in the browser](https://gusdslara.github.io/supermonkeyballjr-recomp/)** (bring your own ROM)
 
-> **Legal:** this project contains **no game data**. You need your own, legally obtained copy of Super Monkey Ball Jr. (GBA). It is not affiliated with or endorsed by SEGA, THQ or Realism; Super Monkey Ball is a trademark of SEGA, and all trademarks belong to their owners. See [Legal](#%EF%B8%8F-legal).
+> **Legal:** this project contains **no game data**. It is not affiliated with or endorsed by SEGA, THQ or Realism; Super Monkey Ball is a trademark of SEGA, and all trademarks belong to their owners. See [Legal](#%EF%B8%8F-legal).
 
 ---
 
@@ -64,12 +76,12 @@ Where it started, and still what the desktop, iOS and web downloads use: the gam
 - a single input layer (finger, wrist/phone gyro, gamepad, keyboard) that turns analog tilt into fine D-pad pulses (sigma-delta PWM);
 - ROM import with validation (watch: Wi-Fi QR, the watch's own network or the companion phone app over Bluetooth; file picker on the phone; welcome screen picker + IndexedDB on the web) and EEPROM saves.
 
-All four platforms are playable today.
-
 ### ✅ Phase 3: Recompilation on the device (Android and Wear OS, since v1.0.6)
-mGBA is gone from the Android apps. `src/emu_recomp.c` runs on `librecomp_gba.so`, the recompiler shared with [FFTARecomp](https://github.com/gusdslara/FFTARecomp-wearOS) (`externals/gba-recomp`): it analyzes the ROM, writes C and compiles it with TinyCC inside the app, for arm64-v8a, armeabi-v7a and x86_64. RAM code (the 3D renderer) is guarded by its contents, and each overlay keeps its own translation. Picture, sound, DMA and timers are the recompiler's own runtime, written in Rust.
+There is no mGBA in the Android apps. `src/emu_recomp.c` runs on `librecomp_gba.so`, the recompiler shared with [FFTARecomp](https://github.com/gusdslara/FFTARecomp-wearOS) (`externals/gba-recomp`): it analyzes the ROM, writes C and compiles it with TinyCC inside the app, for arm64-v8a, armeabi-v7a and x86_64. RAM code (the 3D renderer) is guarded by its contents, and each overlay keeps its own translation. Picture, sound, DMA and timers are the recompiler's own runtime, written in Rust.
 
 It is not cycle-exact: interrupts are taken between blocks, so frames can differ from mGBA by small timing differences. Code never seen before is interpreted until its translation is ready (about 2 instructions per frame once a stage is running). Every 600 frames the log shows `perf:` with the time per frame and how much was still interpreted.
+
+**What was tested:** the recompiler ran the real ROM for 1,800 frames with identical picture hashes on x86-64 and on 32-bit ARM (ARM under qemu, on a computer). A long play session of the current release on a physical watch is not on record yet; if something misbehaves, please open an issue with your device model.
 
 ### ✅ Phase 2: Real static recompilation (desktop and web, from your ROM)
 In a build made with your ROM the game is no longer interpreted. Every instruction of Super Monkey Ball Jr. is translated **ahead of time** into C and compiled by each platform's own compiler (MinGW/GCC/Clang on desktop, Emscripten for the web), so the game runs as native x86-64, ARM64 or WebAssembly code.
@@ -86,7 +98,7 @@ In a build made with your ROM the game is no longer interpreted. Every instructi
 - **Equivalence:** `--hashlog FILE` writes a hash of the framebuffer + EWRAM + IWRAM after every frame. The same autoplay run with and without `--interp` must give identical files.
 - Current result on the 3,600-frame autoplay (boot, menus, stage play): **100% native: 0 interpreted instructions, 0 guard misses, per-frame hashes identical to the interpreter.**
 
-**Verified natively on:** x86-64 desktop (20,000 frames, 0 interpreted, hashes identical to the interpreter), WebAssembly (Chromium), Android arm64 and armeabi-v7a (phone), and x86-64 (Wear OS emulator). Every run logs `recomp: 101098 native instructions`.
+**Verified on:** x86-64 desktop (20,000 frames, 0 interpreted, hashes identical to the interpreter) and WebAssembly (Chromium). Android used this path before v1.0.6 and now uses Phase 3. Every run logs `recomp: 101098 native instructions`.
 
 **Building it**
 ```bash
@@ -285,7 +297,7 @@ cmake/         MinGW-w64 cross toolchain
 ## 📜 Credits & Acknowledgments
 
 - Original game by **Realism** and **THQ** (2002). Super Monkey Ball is a trademark of SEGA. Use only your own legally owned copy.
-- Android recompiler: [FFTARecomp](https://github.com/Jorge262007/FFTARecomp) by Jorge262007 (MIT or Apache-2.0), with [TinyCC](https://github.com/TinyCC/tinycc) (LGPL-2.1-or-later).
+- Android recompiler: [FFTARecomp](https://github.com/Jorge262007/FFTARecomp) by Jorge Rios (MIT), through our [Wear OS fork](https://github.com/gusdslara/FFTARecomp-wearOS), built on [gba-recomp](https://github.com/JRickey/gba-recomp) by JRickey (MIT or Apache-2.0), with [TinyCC](https://github.com/TinyCC/tinycc) (LGPL-2.1-or-later).
 - Desktop, iOS and web core: [mGBA](https://github.com/mgba-emu/mgba) by endrift (MPL-2.0).
 - Powered by [SDL3](https://github.com/libsdl-org/SDL) (zlib) and [ZXing](https://github.com/zxing/zxing) for the QR code (Apache-2.0).
 - Trail-stick design inspired by [Gen1Recomp](https://github.com/bryanthaboi/gen1recomp).
@@ -304,4 +316,4 @@ cmake/         MinGW-w64 cross toolchain
 
 ## 📄 License
 
-The code in this repository is licensed under the [GNU GPL v3.0](LICENSE). Bundled third-party code keeps its own license: mGBA (MPL-2.0), the recompiler (MIT or Apache-2.0), TinyCC (LGPL-2.1-or-later), SDL3 (zlib), ZXing (Apache-2.0).
+The code in this repository is licensed under the [GNU GPL v3.0](LICENSE). Bundled third-party code keeps its own license: mGBA (MPL-2.0), the recompiler (MIT, with gba-recomp parts under MIT or Apache-2.0), TinyCC (LGPL-2.1-or-later), SDL3 (zlib), ZXing (Apache-2.0).
