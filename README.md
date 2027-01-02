@@ -6,6 +6,11 @@
 ![Platforms](https://img.shields.io/badge/platforms-Wear%20OS%20%7C%20Android%20%7C%20Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20iOS%20%7C%20Web-informational)
 [![Listed on PlayPorted](https://playported.com/badge.svg)](https://playported.com/ports/4749-super-monkey-ball-jr/)
 <a href="https://recompa.app/port/supermonkeyballjr-recomp/"><img src="https://recompa.app/badge-en.svg" alt="Available on Recompa" height="28"></a>
+<a href="https://recomplauncher.com/game/supermonkeyballjr-recomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="28"></picture></a>
+[![Listed on Greates Games Decompilations List](https://img.shields.io/badge/listed%20on-Greates%20Games%20Decompilations%20List-3361d6)](https://github.com/Carter54git/Greates-Games-Decompilations-List/blob/main/platforms/game-boy-advance.md)
+[![Listed on Web Game Ports Catalog](https://img.shields.io/badge/listed%20on-Web%20Game%20Ports%20Catalog-3361d6)](https://github.com/Carter54git/Ultimate-Catalog-Of-Web-Game-Ports)
+[![Listed on GamePort](https://img.shields.io/badge/listed%20on-GamePort-3361d6)](https://gameport.games/projects/github-com-gusdslara-supermonkeyballjr-recomp)
+[![Listed on EmuNews](https://img.shields.io/badge/listed%20on-EmuNews-3361d6)](https://www.emunews.fr/emulators/supermonkeyballjr-recomp.html)
 
 **Super Monkey Ball Jr.** (GBA, 2002, Realism/THQ) on **Wear OS smartwatches** with round displays, and also on Android phones, Windows, Linux, macOS, iOS and the web. A custom **SDL3** shell adds wrist-gyro tilt, a round lens and a HUD redrawn for the round screen.
 
